@@ -1,268 +1,108 @@
 # VagaSync
 
-Plataforma distribuída para centralização e monitoramento da disponibilidade de vagas em múltiplos estacionamentos.
+Plataforma para gerenciamento de estacionamentos e consulta da disponibilidade de vagas, organizada em microsserviços.
 
-## Objetivo
+## Requisitos
 
-O VagaSync tem como objetivo integrar diferentes estacionamentos em uma única plataforma, permitindo consultar a disponibilidade de vagas por estacionamento e setor.
+- Node.js 22 ou superior (para desenvolvimento fora do Docker)
+- Docker Desktop com Docker Compose
+- Projeto no Firebase com o provedor de login por e-mail/senha habilitado
 
-As vagas têm seu estado atualizado por meio de sensores simulados, indicando se cada vaga está `LIVRE` ou `OCUPADA`.
+## Configuração do Firebase
 
-## Arquitetura
+1. No Firebase Console, crie/seleciona um projeto e habilite **Authentication > Sign-in method > Email/Password**.
+2. Em **Configurações do projeto > Geral**, copie a configuração do app Web para `frontend/firebase-config.js`.
+3. Em **Contas de serviço**, gere uma chave privada para o Firebase Admin SDK.
+4. Copie `.env.example` para `.env`, informe o ID do projeto em `FIREBASE_PROJECT_ID` e coloque o JSON completo da conta de serviço em uma única linha na variável `FIREBASE_SERVICE_ACCOUNT`.
+5. Não publique nem versione `.env` ou a chave privada. O `.env` já está no `.gitignore`.
 
-O projeto utiliza uma arquitetura baseada em microsserviços.
+O frontend permite criar uma conta e entrar com e-mail/senha. O Firebase emite um ID token JWT; os dois serviços validam assinatura, expiração e projeto desse token antes de atender rotas de negócio. A documentação Swagger e `/health` permanecem públicas.
 
-Atualmente, o sistema possui dois serviços independentes:
+## Executar localmente
 
-### Estacionamentos Service
+Após configurar o Firebase:
 
-Responsável pelo gerenciamento das informações dos estacionamentos.
-
-Principais responsabilidades:
-
-- listar estacionamentos;
-- buscar estacionamento por ID;
-- cadastrar estacionamentos;
-- atualizar estacionamentos;
-- remover estacionamentos;
-- consultar a disponibilidade de vagas através do serviço de vagas.
-
-Porta local:
-
-```text
-3001
+```powershell
+Copy-Item .env.example .env
 ```
 
-### Vagas Service
-
-Responsável pelo gerenciamento e monitoramento das vagas.
-
-Principais responsabilidades:
-
-- listar vagas;
-- consultar vagas de um estacionamento;
-- atualizar o status de uma vaga;
-- gerar resumo de disponibilidade;
-- gerar resumo de disponibilidade por setor.
-
-Porta local:
-
-```text
-3002
-```
-
-## Comunicação entre microsserviços
-
-O `estacionamentos-service` se comunica com o `vagas-service` através de requisições HTTP.
-
-Fluxo simplificado:
-
-```text
-Cliente
-   |
-   v
-Estacionamentos Service
-   |
-   | HTTP
-   v
-Vagas Service
-```
-
-Ao acessar:
-
-```http
-GET /estacionamentos/1/disponibilidade
-```
-
-o serviço de estacionamentos consulta o serviço de vagas e retorna uma resposta combinada com os dados do estacionamento e a disponibilidade das vagas.
-
-Caso o serviço de vagas esteja indisponível, a API retorna:
-
-```text
-503 Service Unavailable
-```
-
-## Tecnologias utilizadas
-
-- Node.js
-- Express
-- Docker
-- Docker Compose
-- Swagger
-- OpenAPI
-- Git
-- GitHub
-- Render
-
-## Executando localmente
-
-Com Docker e Docker Compose instalados, execute na raiz do projeto:
+Edite `.env` e `frontend/firebase-config.js` e então inicie a aplicação:
 
 ```bash
 docker compose up --build
 ```
 
-Os serviços estarão disponíveis em:
+Endereços locais:
 
-```text
-Estacionamentos:
-http://localhost:3001
+- Frontend: <http://localhost:8080>
+- Estacionamentos API: <http://localhost:3001>
+- Vagas API: <http://localhost:3002>
+- PostgreSQL: `localhost:5432`
+- Swagger de estacionamentos: <http://localhost:3001/api-docs>
+- Swagger de vagas: <http://localhost:3002/api-docs>
 
-Vagas:
-http://localhost:3002
-```
+Os serviços criam suas tabelas e dados de demonstração na primeira inicialização. O PostgreSQL usa o volume `postgres-data`, portanto os dados permanecem após reiniciar os containers. Para encerrar, execute `docker compose down`; para também apagar os dados persistidos, remova o volume nomeado explicitamente com `docker compose down --volumes`.
 
-Para encerrar os serviços:
+## APIs
 
-```bash
-docker compose down
-```
-
-## Documentação da API
-
-Cada microsserviço possui documentação interativa utilizando Swagger.
-
-### Estacionamentos API
-
-Local:
-
-```text
-http://localhost:3001/api-docs
-```
-
-Cloud:
-
-```text
-https://vagasync-estacionamentos.onrender.com/api-docs
-```
-
-### Vagas API
-
-Local:
-
-```text
-http://localhost:3002/api-docs
-```
-
-Cloud:
-
-```text
-https://vagasync-vagas.onrender.com/api-docs
-```
-
-## Principais endpoints
+Todas as rotas abaixo exigem `Authorization: Bearer <Firebase ID token>`. A exceção são `/health` e `/api-docs`.
 
 ### Estacionamentos
 
-```http
-GET    /estacionamentos
-GET    /estacionamentos/{id}
-POST   /estacionamentos
-PUT    /estacionamentos/{id}
-DELETE /estacionamentos/{id}
+| Método | Rota | Descrição |
+|---|---|---|
+| GET | `/estacionamentos` | Lista estacionamentos |
+| GET | `/estacionamentos/{id}` | Consulta um estacionamento |
+| POST | `/estacionamentos` | Cadastra um estacionamento |
+| PUT | `/estacionamentos/{id}` | Atualiza um estacionamento |
+| DELETE | `/estacionamentos/{id}` | Remove um estacionamento |
+| GET | `/estacionamentos/{id}/disponibilidade` | Consulta vagas no serviço de vagas |
 
-GET    /estacionamentos/{id}/disponibilidade
+Exemplo de body para criar ou atualizar:
+
+```json
+{
+  "nome": "VagaSync Zona Sul",
+  "endereco": "Av. Wenceslau Escobar, 1000",
+  "cidade": "Porto Alegre"
+}
 ```
 
 ### Vagas
 
-```http
-GET /vagas
+| Método | Rota | Descrição |
+|---|---|---|
+| GET | `/vagas` | Lista vagas |
+| GET | `/vagas/{id}` | Consulta uma vaga |
+| POST | `/vagas` | Cadastra uma vaga |
+| PUT | `/vagas/{id}` | Atualiza uma vaga |
+| DELETE | `/vagas/{id}` | Remove uma vaga |
+| GET | `/vagas/estacionamento/{estacionamentoId}` | Lista vagas por estacionamento |
+| PUT | `/vagas/{id}/status` | Atualiza o status simulado pelo sensor |
+| GET | `/vagas/estacionamento/{estacionamentoId}/resumo` | Resumo de disponibilidade |
+| GET | `/vagas/estacionamento/{estacionamentoId}/resumo-setores` | Resumo agrupado por setor |
 
-GET /vagas/estacionamento/{estacionamentoId}
-
-PUT /vagas/{id}/status
-
-GET /vagas/estacionamento/{estacionamentoId}/resumo
-
-GET /vagas/estacionamento/{estacionamentoId}/resumo-setores
-```
-
-## Simulação dos sensores
-
-A atualização do estado de uma vaga representa a informação enviada por um sensor de ocupação.
-
-Exemplo:
-
-```http
-PUT /vagas/1/status
-```
-
-Body:
+Exemplo de body para criar ou atualizar:
 
 ```json
 {
-  "status": "OCUPADA"
+  "estacionamentoId": 1,
+  "setor": "Térreo",
+  "numero": "A03",
+  "status": "LIVRE"
 }
 ```
 
-Os valores aceitos são:
+Os status aceitos são `LIVRE` e `OCUPADA`. A rota de disponibilidade encaminha o JWT do cliente ao serviço de vagas.
 
-```text
-LIVRE
-OCUPADA
-```
+## Arquitetura e persistência
 
-## Deploy em nuvem
+- `estacionamentos-service`: CRUD de estacionamentos e agregação da disponibilidade.
+- `vagas-service`: CRUD, status e consultas de disponibilidade das vagas.
+- PostgreSQL em container, com volume persistente.
+- Firebase Authentication para login e Firebase Admin SDK para validação de JWT.
+- Comunicação HTTP entre microsserviços usando `VAGAS_SERVICE_URL`.
 
-Os dois microsserviços estão publicados separadamente no Render.
+O Compose usa uma senha padrão apenas para desenvolvimento local. Troque `POSTGRES_PASSWORD` por uma senha forte antes de qualquer ambiente compartilhado ou público.
 
-### Estacionamentos Service
-
-```text
-https://vagasync-estacionamentos.onrender.com
-```
-
-### Vagas Service
-
-```text
-https://vagasync-vagas.onrender.com
-```
-
-A comunicação entre os serviços na nuvem utiliza a variável de ambiente:
-
-```text
-VAGAS_SERVICE_URL
-```
-
-Dessa forma, o mesmo projeto pode funcionar tanto localmente com Docker Compose quanto no ambiente de cloud.
-
-## Persistência
-
-Neste estágio do projeto, os dados são mantidos em memória.
-
-Quando os serviços são reiniciados, os dados retornam ao estado inicial definido na aplicação.
-
-## Estrutura do projeto
-
-```text
-vagasync/
-├── docker-compose.yml
-├── README.md
-└── services/
-    ├── estacionamentos-service/
-    │   ├── Dockerfile
-    │   ├── index.js
-    │   ├── package.json
-    │   └── package-lock.json
-    │
-    └── vagas-service/
-        ├── Dockerfile
-        ├── index.js
-        ├── package.json
-        └── package-lock.json
-```
-
-## Projeto acadêmico
-
-Projeto desenvolvido para a disciplina de Sistemas Distribuídos e Mobile.
-
-O projeto aplica conceitos de:
-
-- APIs REST;
-- microsserviços;
-- comunicação distribuída;
-- tratamento de falhas;
-- containerização;
-- documentação de APIs;
-- deploy em nuvem.
+Para publicar os serviços em uma plataforma como Render, configure em cada serviço `DATABASE_URL` apontando para um PostgreSQL acessível externamente, `FIREBASE_PROJECT_ID` e `FIREBASE_SERVICE_ACCOUNT` como segredo. No frontend, configure `VAGASYNC_API_URL` em `frontend/firebase-config.js` com a URL pública do serviço de estacionamentos e publique a pasta `frontend`. Cada serviço pode ser construído pelo Dockerfile em `services/<serviço>/Dockerfile`, usando a raiz do repositório como contexto de build.

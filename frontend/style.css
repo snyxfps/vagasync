@@ -27,6 +27,58 @@ body {
   padding: 0 20px;
 }
 
+.painel-auth {
+  max-width: 420px;
+  margin: 0 auto;
+  padding: 24px;
+  background: white;
+  border-radius: 12px;
+  box-shadow: 0 4px 12px rgba(0, 0, 0, 0.08);
+}
+
+.painel-auth h2 {
+  margin-bottom: 20px;
+}
+
+.painel-auth label {
+  display: block;
+  margin: 14px 0 6px;
+}
+
+.painel-auth input {
+  width: 100%;
+  padding: 10px;
+  border: 1px solid #cbd5e1;
+  border-radius: 6px;
+}
+
+.acoes-auth,
+.barra-conta {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin-top: 18px;
+}
+
+button {
+  padding: 10px 16px;
+  color: white;
+  background: #2563eb;
+  border: 0;
+  border-radius: 6px;
+  cursor: pointer;
+}
+
+button.secundario {
+  color: #1f2937;
+  background: #e5e7eb;
+}
+
+#auth-status {
+  margin-top: 14px;
+}
+
 h2 {
   margin-bottom: 20px;
 }

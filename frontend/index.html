@@ -15,18 +15,36 @@
   </header>
 
   <main class="container">
+    <section id="auth-panel" class="painel-auth">
+      <h2>Acesse sua conta</h2>
+      <form id="auth-form">
+        <label for="email">E-mail</label>
+        <input id="email" name="email" type="email" autocomplete="email" required>
+        <label for="password">Senha</label>
+        <input id="password" name="password" type="password" autocomplete="current-password" required>
+        <div class="acoes-auth">
+          <button type="submit">Entrar</button>
+          <button id="create-account" type="button" class="secundario">Criar conta</button>
+        </div>
+      </form>
+      <p id="auth-status" role="status"></p>
+    </section>
 
-    <section>
+    <section id="app-content" hidden>
+      <div class="barra-conta">
+        <p id="user-email"></p>
+        <button id="sign-out" type="button" class="secundario">Sair</button>
+      </div>
       <h2>Estacionamentos</h2>
-
       <div id="lista-estacionamentos">
         <p>Carregando estacionamentos...</p>
       </div>
     </section>
-
   </main>
 
+  <script src="https://www.gstatic.com/firebasejs/10.14.1/firebase-app-compat.js"></script>
+  <script src="https://www.gstatic.com/firebasejs/10.14.1/firebase-auth-compat.js"></script>
+  <script src="firebase-config.js"></script>
   <script src="script.js"></script>
-
 </body>
 </html>

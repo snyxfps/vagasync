@@ -2,11 +2,12 @@ FROM node:26-alpine
 
 WORKDIR /app
 
-COPY package*.json ./
+COPY services/vagas-service/package*.json ./
 
-RUN npm install --omit=dev
+RUN npm ci --omit=dev
 
-COPY index.js ./
+COPY services/vagas-service/index.js ./
+COPY services/shared /shared
 
 EXPOSE 3002
 
