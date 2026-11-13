@@ -71,4 +71,53 @@ async function requireAuth(req, res, next) {
   }
 }
 
-module.exports = { initializeFirebaseAuth, requireAuth };
+function requireAdmin(req, res, next) {
+  if (!req.user?.admin) {
+    return res.status(403).json({
+      mensagem: 'Acesso restrito a administradores'
+    });
+  }
+  next();
+}
+
+function requireParkingManager(req, res, next) {
+  if (!req.user?.admin && !req.user?.entrepreneur) {
+    return res.status(403).json({
+      mensagem: 'Acesso restrito a administradores e empresários aprovados'
+    });
+  }
+  next();
+}
+
+async function setAdminClaim(uid, isAdmin) {
+  await setClaim(uid, 'admin', isAdmin);
+}
+
+async function setEntrepreneurClaim(uid, isEntrepreneur) {
+  await setClaim(uid, 'entrepreneur', isEntrepreneur);
+}
+
+async function setClaim(uid, claimName, enabled) {
+  if (!firebaseAuth) {
+    throw new Error('Firebase Auth não foi inicializado');
+  }
+  const user = await firebaseAuth.getUser(uid);
+  const customClaims = { ...user.customClaims };
+
+  if (enabled) {
+    customClaims[claimName] = true;
+  } else {
+    delete customClaims[claimName];
+  }
+
+  await firebaseAuth.setCustomUserClaims(uid, customClaims);
+}
+
+module.exports = {
+  initializeFirebaseAuth,
+  requireAuth,
+  requireAdmin,
+  requireParkingManager,
+  setAdminClaim,
+  setEntrepreneurClaim
+};

@@ -6,3 +6,4 @@ window.VAGASYNC_FIREBASE_CONFIG = {
 };
 
 window.VAGASYNC_API_URL = 'http://localhost:3001';
+window.VAGASYNC_VAGAS_API_URL = 'http://localhost:3002';

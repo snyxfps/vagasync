@@ -3,7 +3,18 @@ const cors = require('cors');
 const { Pool } = require('pg');
 const swaggerUi = require('swagger-ui-express');
 const swaggerJsdoc = require('swagger-jsdoc');
-const { initializeFirebaseAuth, requireAuth } = require('../shared/auth');
+const path = require('path');
+const {
+  initializeFirebaseAuth,
+  requireAuth,
+  requireParkingManager
+} = require('../shared/auth');
+const { estimateFloor } = require('../shared/capacity');
+const {
+  limitByIp,
+  limitByUser,
+  limitWrites
+} = require('../shared/rate-limit');
 
 const app = express();
 const pool = new Pool({ connectionString: process.env.DATABASE_URL });
@@ -12,7 +23,6 @@ const VAGAS_SERVICE_URL =
   process.env.VAGAS_SERVICE_URL || 'http://vagas:3002';
 
 app.use(cors());
-app.use(express.json());
 
 const swaggerOptions = {
   definition: {
@@ -28,7 +38,7 @@ const swaggerOptions = {
       description: 'API responsável pelo gerenciamento dos estacionamentos do VagaSync'
     }
   },
-  apis: ['./index.js']
+  apis: [path.join(__dirname, 'index.js')]
 };
 
 app.use(
@@ -41,7 +51,33 @@ app.get('/health', (req, res) => {
   res.json({ status: 'ok' });
 });
 
+app.use(limitByIp);
 app.use(requireAuth);
+app.use(limitByUser);
+app.use(limitWrites);
+app.use(express.json());
+
+async function requireParkingOwnership(req, res, next) {
+  if (req.user.admin) return next();
+  const id = Number(req.params.id);
+  if (!Number.isSafeInteger(id) || id < 1) {
+    return res.status(400).json({ mensagem: 'ID inválido' });
+  }
+  try {
+    const estacionamento = await pool.query(
+      'SELECT 1 FROM estacionamentos WHERE id = $1 AND "ownerUid" = $2',
+      [id, req.user.uid]
+    );
+    if (estacionamento.rowCount === 0) {
+      return res.status(403).json({
+        mensagem: 'Você não administra este estacionamento'
+      });
+    }
+    next();
+  } catch (erro) {
+    next(erro);
+  }
+}
 
 /**
  * @swagger
@@ -58,7 +94,10 @@ app.use(requireAuth);
  */
 app.get('/estacionamentos', async (req, res) => {
   const resultado = await pool.query(
-    'SELECT id, nome, endereco, cidade FROM estacionamentos ORDER BY id'
+    `SELECT id, nome, endereco, cidade,
+       ($1::boolean OR "ownerUid" = $2) AS administravel
+     FROM estacionamentos ORDER BY id`,
+    [Boolean(req.user.admin), req.user.uid]
   );
   res.json(resultado.rows);
 });
@@ -90,8 +129,10 @@ app.get('/estacionamentos/:id', async (req, res) => {
     return res.status(400).json({ mensagem: 'ID inválido' });
   }
   const resultado = await pool.query(
-    'SELECT id, nome, endereco, cidade FROM estacionamentos WHERE id = $1',
-    [id]
+    `SELECT id, nome, endereco, cidade,
+       ($2::boolean OR "ownerUid" = $3) AS administravel
+     FROM estacionamentos WHERE id = $1`,
+    [id, Boolean(req.user.admin), req.user.uid]
   );
 
   if (resultado.rowCount === 0) {
@@ -99,6 +140,21 @@ app.get('/estacionamentos/:id', async (req, res) => {
   }
 
   res.json(resultado.rows[0]);
+});
+
+app.get('/estacionamentos/:id/andares', async (req, res) => {
+  const id = Number(req.params.id);
+  if (!Number.isSafeInteger(id) || id < 1) {
+    return res.status(400).json({ mensagem: 'ID inválido' });
+  }
+  const resultado = await pool.query(
+    `SELECT id, nome, largura, comprimento, "larguraVaga",
+       "comprimentoVaga", "percentualCirculacao", capacidade
+     FROM andares_estacionamento
+     WHERE "estacionamentoId" = $1 ORDER BY id`,
+    [id]
+  );
+  res.json(resultado.rows);
 });
 
 /**
@@ -121,27 +177,96 @@ app.get('/estacionamentos/:id', async (req, res) => {
  *               nome: { type: string }
  *               endereco: { type: string }
  *               cidade: { type: string }
+ *               andares:
+ *                 type: array
+ *                 items:
+ *                   type: object
+ *                   required: [nome, largura, comprimento]
+ *                   properties:
+ *                     nome: { type: string, example: Térreo }
+ *                     largura: { type: number, example: 25 }
+ *                     comprimento: { type: number, example: 30 }
+ *                     larguraVaga: { type: number, example: 2.5 }
+ *                     comprimentoVaga: { type: number, example: 5 }
+ *                     percentualCirculacao: { type: number, example: 35 }
  *     responses:
  *       201:
  *         description: Estacionamento cadastrado com sucesso
  */
-app.post('/estacionamentos', async (req, res) => {
-  const { nome, endereco, cidade } = req.body || {};
+app.post('/estacionamentos', requireParkingManager, async (req, res) => {
+  const { nome, endereco, cidade, andares } = req.body || {};
   if (![nome, endereco, cidade].every(value =>
     typeof value === 'string' && value.trim()
-  )) {
+  ) || !Array.isArray(andares) || andares.length < 1 || andares.length > 20) {
     return res.status(400).json({
-      mensagem: 'nome, endereco e cidade são obrigatórios'
+      mensagem: 'nome, endereco, cidade e de 1 a 20 andares são obrigatórios'
     });
   }
 
-  const resultado = await pool.query(
-    `INSERT INTO estacionamentos (nome, endereco, cidade)
-     VALUES ($1, $2, $3)
-     RETURNING id, nome, endereco, cidade`,
-    [nome.trim(), endereco.trim(), cidade.trim()]
-  );
-  res.status(201).json(resultado.rows[0]);
+  let andaresCalculados;
+  try {
+    andaresCalculados = andares.map(estimateFloor);
+    if (new Set(andaresCalculados.map(andar => andar.nome.toLocaleLowerCase('pt-BR'))).size !==
+        andaresCalculados.length) {
+      return res.status(400).json({ mensagem: 'Os nomes dos andares devem ser únicos' });
+    }
+  } catch (erro) {
+    return res.status(400).json({ mensagem: erro.message });
+  }
+
+  const cliente = await pool.connect();
+  try {
+    await cliente.query('BEGIN');
+    const resultado = await cliente.query(
+      `INSERT INTO estacionamentos (nome, endereco, cidade, "ownerUid")
+       VALUES ($1, $2, $3, $4)
+       RETURNING id, nome, endereco, cidade`,
+      [nome.trim(), endereco.trim(), cidade.trim(), req.user.uid]
+    );
+    const estacionamento = resultado.rows[0];
+    let totalVagas = 0;
+    for (const andar of andaresCalculados) {
+      await cliente.query(
+        `INSERT INTO andares_estacionamento
+          ("estacionamentoId", nome, largura, comprimento, "larguraVaga",
+           "comprimentoVaga", "percentualCirculacao", capacidade)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8)`,
+        [
+          estacionamento.id,
+          andar.nome,
+          andar.largura,
+          andar.comprimento,
+          andar.larguraVaga,
+          andar.comprimentoVaga,
+          andar.percentualCirculacao,
+          andar.capacidade
+        ]
+      );
+      if (andar.vagas.length === 0) continue;
+
+      const parametros = [];
+      const valores = andar.vagas.map(vaga => {
+        const inicio = parametros.length;
+        parametros.push(estacionamento.id, vaga.setor, vaga.numero, 'LIVRE');
+        return `($${inicio + 1}, $${inicio + 2}, $${inicio + 3}, $${inicio + 4})`;
+      });
+      await cliente.query(
+        `INSERT INTO vagas ("estacionamentoId", setor, numero, status)
+         VALUES ${valores.join(', ')}`,
+        parametros
+      );
+      totalVagas += andar.capacidade;
+    }
+    await cliente.query('COMMIT');
+    res.status(201).json({ ...estacionamento, andares: andaresCalculados.map(
+      ({ vagas, ...andar }) => andar
+    ), totalVagas });
+  } catch (erro) {
+    await cliente.query('ROLLBACK');
+    throw erro;
+  } finally {
+    cliente.release();
+  }
 });
 
 /**
@@ -175,7 +300,7 @@ app.post('/estacionamentos', async (req, res) => {
  *       404:
  *         description: Estacionamento não encontrado
  */
-app.put('/estacionamentos/:id', async (req, res) => {
+app.put('/estacionamentos/:id', requireParkingManager, requireParkingOwnership, async (req, res) => {
   const id = Number(req.params.id);
   if (!Number.isSafeInteger(id) || id < 1) {
     return res.status(400).json({ mensagem: 'ID inválido' });
@@ -219,18 +344,60 @@ app.put('/estacionamentos/:id', async (req, res) => {
  *     responses:
  *       204:
  *         description: Estacionamento removido com sucesso
+ *       409:
+ *         description: Estacionamento possui vagas ou histórico de veículos
  *       404:
  *         description: Estacionamento não encontrado
  */
-app.delete('/estacionamentos/:id', async (req, res) => {
+app.delete('/estacionamentos/:id', requireParkingManager, requireParkingOwnership, async (req, res) => {
   const id = Number(req.params.id);
   if (!Number.isSafeInteger(id) || id < 1) {
     return res.status(400).json({ mensagem: 'ID inválido' });
   }
-  const resultado = await pool.query(
-    'DELETE FROM estacionamentos WHERE id = $1',
+  const historico = await pool.query(
+    'SELECT 1 FROM reservas_veiculos WHERE estacionamento_id = $1 LIMIT 1',
     [id]
   );
+  if (historico.rowCount > 0) {
+    return res.status(409).json({
+      mensagem: 'O estacionamento possui histórico de veículos e não pode ser excluído'
+    });
+  }
+  try {
+    const respostaVagas = await fetch(
+      `${VAGAS_SERVICE_URL}/vagas/estacionamento/${id}`,
+      { headers: { Authorization: req.get('authorization') } }
+    );
+    if (!respostaVagas.ok) {
+      throw new Error(`Vagas service retornou HTTP ${respostaVagas.status}`);
+    }
+    const vagas = await respostaVagas.json();
+    if (vagas.length > 0) {
+      return res.status(409).json({
+        mensagem: 'Remova as vagas deste estacionamento antes de excluí-lo'
+      });
+    }
+  } catch (erro) {
+    console.error('Falha ao validar vagas antes de excluir estacionamento:', erro);
+    return res.status(503).json({
+      mensagem: 'Não foi possível validar as vagas deste estacionamento'
+    });
+  }
+
+  let resultado;
+  try {
+    resultado = await pool.query(
+      'DELETE FROM estacionamentos WHERE id = $1',
+      [id]
+    );
+  } catch (erro) {
+    if (erro.code === '23503') {
+      return res.status(409).json({
+        mensagem: 'O estacionamento possui vagas ou histórico de veículos'
+      });
+    }
+    throw erro;
+  }
   if (resultado.rowCount === 0) {
     return res.status(404).json({ mensagem: 'Estacionamento não encontrado' });
   }
@@ -311,7 +478,26 @@ async function start() {
       id SERIAL PRIMARY KEY,
       nome TEXT NOT NULL,
       endereco TEXT NOT NULL,
-      cidade TEXT NOT NULL
+      cidade TEXT NOT NULL,
+      "ownerUid" TEXT
+    )
+  `);
+  await pool.query(
+    'ALTER TABLE estacionamentos ADD COLUMN IF NOT EXISTS "ownerUid" TEXT'
+  );
+  await pool.query(`
+    CREATE TABLE IF NOT EXISTS andares_estacionamento (
+      id SERIAL PRIMARY KEY,
+      "estacionamentoId" INTEGER NOT NULL REFERENCES estacionamentos(id) ON DELETE CASCADE,
+      nome TEXT NOT NULL,
+      largura NUMERIC NOT NULL CHECK (largura > 0),
+      comprimento NUMERIC NOT NULL CHECK (comprimento > 0),
+      "larguraVaga" NUMERIC NOT NULL CHECK ("larguraVaga" > 0),
+      "comprimentoVaga" NUMERIC NOT NULL CHECK ("comprimentoVaga" > 0),
+      "percentualCirculacao" NUMERIC NOT NULL
+        CHECK ("percentualCirculacao" BETWEEN 0 AND 70),
+      capacidade INTEGER NOT NULL CHECK (capacidade >= 0),
+      UNIQUE ("estacionamentoId", nome)
     )
   `);
   await pool.query(`
@@ -326,6 +512,20 @@ async function start() {
       pg_get_serial_sequence('estacionamentos', 'id'),
       COALESCE((SELECT MAX(id) FROM estacionamentos), 1)
     )
+  `);
+  await pool.query(`
+    DO $$
+    BEGIN
+      IF NOT EXISTS (
+        SELECT 1 FROM pg_constraint WHERE conname = 'vagas_estacionamento_fk'
+      ) THEN
+        ALTER TABLE vagas
+          ADD CONSTRAINT vagas_estacionamento_fk
+          FOREIGN KEY ("estacionamentoId")
+          REFERENCES estacionamentos(id) ON DELETE RESTRICT;
+      END IF;
+    END
+    $$
   `);
   app.listen(PORT, () => {
     console.log(`Estacionamentos Service rodando na porta ${PORT}`);

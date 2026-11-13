@@ -10,13 +10,18 @@
 <body>
 
   <header class="topo">
-    <h1>VagaSync</h1>
-    <p>Disponibilidade de vagas em tempo real</p>
+    <a class="marca" href="#" aria-label="VagaSync início">
+      <span class="marca-icone" aria-hidden="true">V</span>
+      <span>Vaga<span>Sync</span></span>
+    </a>
+    <p class="topo-descricao">Estacionamento inteligente, sem complicação.</p>
   </header>
 
   <main class="container">
     <section id="auth-panel" class="painel-auth">
-      <h2>Acesse sua conta</h2>
+      <span class="sobretitulo">BEM-VINDO AO VAGASYNC</span>
+      <h1>Acesse sua conta</h1>
+      <p class="auth-descricao">Entre para consultar a disponibilidade dos estacionamentos.</p>
       <form id="auth-form">
         <label for="email">E-mail</label>
         <input id="email" name="email" type="email" autocomplete="email" required>
@@ -32,15 +37,90 @@
 
     <section id="app-content" hidden>
       <div class="barra-conta">
-        <p id="user-email"></p>
-        <button id="sign-out" type="button" class="secundario">Sair</button>
+        <div class="conta-identidade">
+          <span class="avatar-conta" aria-hidden="true">V</span>
+          <div>
+            <span class="rotulo-conta">Conectado como</span>
+            <p id="user-email"></p>
+          </div>
+        </div>
+        <button id="sign-out" type="button" class="secundario">Sair da conta</button>
       </div>
-      <h2>Estacionamentos</h2>
+      <p id="app-status" class="status-aplicacao" role="status" aria-live="polite"></p>
+      <section class="introducao">
+        <span class="sobretitulo">ENCONTRE SUA VAGA</span>
+        <h1>Estacionamentos</h1>
+        <p>Consulte locais e acompanhe a disponibilidade por setor.</p>
+      </section>
+      <section id="admin-tools" class="ferramentas-admin" hidden>
+        <div>
+          <span id="selo-perfil" class="selo-admin">ADMINISTRADOR</span>
+          <h2>Gerenciar estacionamentos</h2>
+          <p>Cadastre estacionamentos, acompanhe solicitações e gerencie entradas e saídas.</p>
+        </div>
+        <button id="novo-estacionamento" type="button">+ Novo estacionamento</button>
+      </section>
+      <section class="painel-filtros" aria-label="Filtros de estacionamentos">
+        <label class="campo-busca" for="filtro-busca">
+          <span aria-hidden="true">⌕</span>
+          <input id="filtro-busca" type="search" placeholder="Buscar por nome, endereço ou cidade" autocomplete="off">
+        </label>
+        <label class="campo-select" for="filtro-cidade">
+          <span>Cidade</span>
+          <select id="filtro-cidade">
+            <option value="">Todas as cidades</option>
+          </select>
+        </label>
+        <label class="campo-select" for="filtro-disponibilidade">
+          <span>Disponibilidade</span>
+          <select id="filtro-disponibilidade">
+            <option value="">Todas</option>
+            <option value="livres">Com vagas livres</option>
+            <option value="lotadas">Sem vagas livres</option>
+          </select>
+        </label>
+        <button id="limpar-filtros" class="botao-limpar" type="button">Limpar filtros</button>
+      </section>
+      <div class="resultado-lista">
+        <p id="contador-estacionamentos" aria-live="polite"></p>
+      </div>
       <div id="lista-estacionamentos">
         <p>Carregando estacionamentos...</p>
       </div>
     </section>
   </main>
+
+  <dialog id="admin-dialog" class="dialog-admin">
+    <form id="admin-form">
+      <button id="fechar-dialogo" class="fechar-dialogo" type="button" aria-label="Fechar">×</button>
+      <span class="sobretitulo">PAINEL ADMINISTRATIVO</span>
+      <h2 id="admin-dialog-title"></h2>
+      <div id="admin-form-fields" class="campos-dialogo"></div>
+      <p id="admin-dialog-status" role="status" aria-live="polite"></p>
+      <div class="acoes-dialogo">
+        <button id="cancelar-dialogo" class="secundario" type="button">Cancelar</button>
+        <button id="salvar-dialogo" type="submit">Salvar</button>
+      </div>
+    </form>
+  </dialog>
+
+  <dialog id="reserva-dialog" class="dialog-admin">
+    <form id="reserva-form">
+      <button id="fechar-reserva" class="fechar-dialogo" type="button" aria-label="Fechar">×</button>
+      <span class="sobretitulo">SOLICITAÇÃO DE VAGA</span>
+      <h2>Informe a placa do veículo</h2>
+      <label class="campo-dialogo" for="placa-veiculo">
+        <span>Placa</span>
+        <input id="placa-veiculo" name="placa" type="text" maxlength="8" placeholder="ABC1D23" autocomplete="off" required>
+      </label>
+      <p class="texto-reserva">O pedido ficará aguardando a aprovação do estacionamento. A contagem começa somente após a aprovação da entrada.</p>
+      <p id="reserva-dialog-status" role="status" aria-live="polite"></p>
+      <div class="acoes-dialogo">
+        <button id="cancelar-reserva" class="secundario" type="button">Cancelar</button>
+        <button id="enviar-reserva" type="submit">Enviar solicitação</button>
+      </div>
+    </form>
+  </dialog>
 
   <script src="https://www.gstatic.com/firebasejs/10.14.1/firebase-app-compat.js"></script>
   <script src="https://www.gstatic.com/firebasejs/10.14.1/firebase-auth-compat.js"></script>
