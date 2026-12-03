@@ -172,15 +172,231 @@ app.get('/estacionamentos/:id', exigirOperacao, async (req, res) => {
   res.json(comAdministravel(resultado.rows[0]));
 });
 
+// Monta o mapa (true = vaga) de um andar a partir das posições das vagas.
+function mapaDoAndar(andar, vagas) {
+  if (!andar.linhas || !andar.colunas) return null;
+  const mapa = Array.from({ length: andar.linhas }, () => Array(andar.colunas).fill(false));
+  vagas
+    .filter(vaga => vaga.setor === andar.nome && vaga.linha && vaga.coluna)
+    .forEach(vaga => {
+      if (vaga.linha <= andar.linhas && vaga.coluna <= andar.colunas) {
+        mapa[vaga.linha - 1][vaga.coluna - 1] = true;
+      }
+    });
+  return mapa;
+}
+
 app.get('/estacionamentos/:id/andares', exigirOperacao, async (req, res) => {
   const id = req.estacionamentoId;
-  const resultado = await pool.query(
-    `SELECT id, nome, linhas, colunas, capacidade
-     FROM andares_estacionamento
-     WHERE "estacionamentoId" = $1 ORDER BY id`,
-    [id]
-  );
-  res.json(resultado.rows);
+  const [andares, vagas] = await Promise.all([
+    pool.query(
+      `SELECT id, nome, linhas, colunas, capacidade
+       FROM andares_estacionamento
+       WHERE "estacionamentoId" = $1 ORDER BY id`,
+      [id]
+    ),
+    pool.query(
+      'SELECT setor, linha, coluna FROM vagas WHERE "estacionamentoId" = $1',
+      [id]
+    )
+  ]);
+  res.json(andares.rows.map(andar => ({ ...andar, mapa: mapaDoAndar(andar, vagas.rows) })));
+});
+
+/**
+ * @swagger
+ * /estacionamentos/{id}/andares:
+ *   put:
+ *     summary: Redesenha os andares e o mapa de vagas (proprietário ou admin)
+ *     description: >
+ *       Recebe a lista completa de andares (com "id" para os que já existem).
+ *       Posições novas viram vagas livres; posições apagadas removem a vaga,
+ *       mantendo o histórico. Vagas ocupadas não podem ser apagadas (409).
+ *     security:
+ *       - bearerAuth: []
+ *     tags:
+ *       - Estacionamentos
+ *     parameters:
+ *       - in: path
+ *         name: id
+ *         required: true
+ *         schema: { type: integer }
+ *     requestBody:
+ *       required: true
+ *       content:
+ *         application/json:
+ *           schema:
+ *             type: object
+ *             required: [andares]
+ *             properties:
+ *               andares:
+ *                 type: array
+ *                 items:
+ *                   type: object
+ *                   properties:
+ *                     id: { type: integer, description: Andar existente (omitir para um novo) }
+ *                     nome: { type: string }
+ *                     linhas: { type: integer }
+ *                     colunas: { type: integer }
+ *                     mapa: { type: array, items: { type: array, items: { type: boolean } } }
+ *     responses:
+ *       200:
+ *         description: Mapa atualizado
+ *       409:
+ *         description: Há vagas ocupadas nas posições apagadas
+ */
+app.put('/estacionamentos/:id/andares', exigirGestao, async (req, res) => {
+  const id = req.estacionamentoId;
+  const andares = req.body?.andares;
+  if (!Array.isArray(andares) || andares.length < 1 || andares.length > 20) {
+    return res.status(400).json({ mensagem: 'Informe de 1 a 20 andares' });
+  }
+  let novos;
+  try {
+    novos = andares.map(andar => ({ ...buildFloorLayout(andar), id: andar.id ?? null }));
+  } catch (erro) {
+    return res.status(400).json({ mensagem: erro.message });
+  }
+  if (new Set(novos.map(a => a.nome.toLocaleLowerCase('pt-BR'))).size !== novos.length) {
+    return res.status(400).json({ mensagem: 'Os nomes dos andares devem ser únicos' });
+  }
+
+  const cliente = await pool.connect();
+  try {
+    await cliente.query('BEGIN');
+    const existe = await cliente.query(
+      'SELECT id FROM estacionamentos WHERE id = $1 FOR UPDATE',
+      [id]
+    );
+    if (existe.rowCount === 0) {
+      await cliente.query('ROLLBACK');
+      return res.status(404).json({ mensagem: 'Estacionamento não encontrado' });
+    }
+    const atuais = (await cliente.query(
+      'SELECT id, nome FROM andares_estacionamento WHERE "estacionamentoId" = $1',
+      [id]
+    )).rows;
+    const atuaisPorId = new Map(atuais.map(a => [a.id, a]));
+    if (novos.some(a => a.id !== null && !atuaisPorId.has(a.id))) {
+      await cliente.query('ROLLBACK');
+      return res.status(400).json({ mensagem: 'Andar informado não pertence a este estacionamento' });
+    }
+    const vagas = (await cliente.query(
+      `SELECT id, setor, numero, linha, coluna, status
+       FROM vagas WHERE "estacionamentoId" = $1 FOR UPDATE`,
+      [id]
+    )).rows;
+
+    // Vaga que continua: mesmo andar (pelo nome atual) e posição ainda marcada.
+    const manter = new Set();
+    for (const andar of novos) {
+      const nomeAtual = andar.id ? atuaisPorId.get(andar.id).nome : null;
+      const posicoes = new Set(andar.vagas.map(v => `${v.linha}-${v.coluna}`));
+      vagas
+        .filter(v => nomeAtual && v.setor === nomeAtual &&
+          (!v.linha || posicoes.has(`${v.linha}-${v.coluna}`)))
+        .forEach(v => manter.add(v.id));
+    }
+    const remover = vagas.filter(v => !manter.has(v.id));
+    const ocupadas = remover.filter(v => v.status !== 'LIVRE');
+    if (ocupadas.length > 0) {
+      await cliente.query('ROLLBACK');
+      return res.status(409).json({
+        mensagem: 'Libere antes as vagas ocupadas que seriam apagadas: ' +
+          ocupadas.map(v => `${v.numero} (${v.setor})`).join(', ')
+      });
+    }
+    if (remover.length > 0) {
+      await cliente.query('DELETE FROM vagas WHERE id = ANY($1::int[])', [remover.map(v => v.id)]);
+    }
+
+    const idsMantidos = new Set(novos.filter(a => a.id).map(a => a.id));
+    const andaresRemovidos = atuais.filter(a => !idsMantidos.has(a.id)).map(a => a.id);
+    if (andaresRemovidos.length > 0) {
+      await cliente.query(
+        'DELETE FROM andares_estacionamento WHERE id = ANY($1::int[])',
+        [andaresRemovidos]
+      );
+    }
+    // Nomes temporários evitam conflito de nome único ao trocar nomes entre andares.
+    await cliente.query(
+      `UPDATE andares_estacionamento SET nome = '~' || id
+       WHERE "estacionamentoId" = $1`,
+      [id]
+    );
+
+    let totalVagas = 0;
+    for (const andar of novos) {
+      if (andar.id) {
+        const nomeAtual = atuaisPorId.get(andar.id).nome;
+        await cliente.query(
+          `UPDATE andares_estacionamento
+           SET nome = $1, linhas = $2, colunas = $3, capacidade = $4
+           WHERE id = $5`,
+          [andar.nome, andar.linhas, andar.colunas, andar.capacidade, andar.id]
+        );
+        if (nomeAtual !== andar.nome) {
+          await cliente.query(
+            'UPDATE vagas SET setor = $1 WHERE "estacionamentoId" = $2 AND setor = $3 AND id <> ALL($4::int[])',
+            [`~${andar.id}`, id, nomeAtual, remover.map(v => v.id)]
+          );
+        }
+      } else {
+        const inserido = await cliente.query(
+          `INSERT INTO andares_estacionamento
+            ("estacionamentoId", nome, linhas, colunas, capacidade)
+           VALUES ($1, $2, $3, $4, $5) RETURNING id`,
+          [id, andar.nome, andar.linhas, andar.colunas, andar.capacidade]
+        );
+        andar.id = inserido.rows[0].id;
+      }
+      totalVagas += andar.capacidade;
+    }
+    // Aplica os nomes definitivos aos setores renomeados.
+    for (const andar of novos) {
+      await cliente.query(
+        'UPDATE vagas SET setor = $1 WHERE "estacionamentoId" = $2 AND setor = $3',
+        [andar.nome, id, `~${andar.id}`]
+      );
+    }
+
+    // Insere as posições novas como vagas livres.
+    const restantes = (await cliente.query(
+      'SELECT setor, linha, coluna FROM vagas WHERE "estacionamentoId" = $1',
+      [id]
+    )).rows;
+    const ocupadasPorPosicao = new Set(restantes.map(v => `${v.setor}|${v.linha}-${v.coluna}`));
+    const parametros = [];
+    const valores = [];
+    for (const andar of novos) {
+      for (const vaga of andar.vagas) {
+        if (ocupadasPorPosicao.has(`${andar.nome}|${vaga.linha}-${vaga.coluna}`)) continue;
+        const inicio = parametros.length;
+        parametros.push(id, andar.nome, vaga.numero, 'LIVRE', vaga.linha, vaga.coluna);
+        valores.push(`($${inicio + 1}, $${inicio + 2}, $${inicio + 3}, $${inicio + 4}, $${inicio + 5}, $${inicio + 6})`);
+      }
+    }
+    if (valores.length > 0) {
+      await cliente.query(
+        `INSERT INTO vagas ("estacionamentoId", setor, numero, status, linha, coluna)
+         VALUES ${valores.join(', ')}`,
+        parametros
+      );
+    }
+    await cliente.query('COMMIT');
+    res.json({
+      estacionamentoId: id,
+      andares: novos.map(({ vagas: _vagas, ...andar }) => andar),
+      totalVagas,
+      vagasRemovidas: remover.length,
+      vagasCriadas: valores.length
+    });
+  } catch (erro) {
+    await cliente.query('ROLLBACK');
+    throw erro;
+  } finally {
+    cliente.release();
+  }
 });
 
 // Valida o empresário indicado como responsável. Retorna a mensagem de erro

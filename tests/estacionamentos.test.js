@@ -271,6 +271,124 @@ describe('PUT /estacionamentos/:id (configurar o estabelecimento)', () => {
   });
 });
 
+describe('PUT /estacionamentos/:id/andares (proprietário redesenha o mapa)', () => {
+  // Cria, pelo admin, um estacionamento do empresario-1 com um andar 2 x 3 cheio.
+  async function criarComMapa() {
+    const criado = await api().post('/estacionamentos')
+      .set('Authorization', usuarios.admin)
+      .send(novoEstacionamento({ responsavelUid: 'empresario-1', andares: [andar('Térreo', 2, 3)] }));
+    const andares = await api().get(`/estacionamentos/${criado.body.id}/andares`)
+      .set('Authorization', usuarios.empresario);
+    return { id: criado.body.id, andarId: andares.body[0].id, mapa: andares.body[0].mapa };
+  }
+
+  async function numerosDasVagas(id) {
+    const vagas = await request(ambiente.vagasApp).get(`/vagas/estacionamento/${id}`)
+      .set('Authorization', usuarios.admin);
+    return vagas.body.map(v => `${v.setor}:${v.numero}`).sort();
+  }
+
+  test('GET /andares devolve o mapa atual de cada andar', async () => {
+    const { mapa } = await criarComMapa();
+    assert.deepEqual(mapa, [[true, true, true], [true, true, true]]);
+  });
+
+  test('proprietário aumenta a grade, apaga e acrescenta vagas', async () => {
+    const { id, andarId } = await criarComMapa();
+    const resposta = await api().put(`/estacionamentos/${id}/andares`)
+      .set('Authorization', usuarios.empresario)
+      .send({ andares: [{ id: andarId, nome: 'Térreo', linhas: 2, colunas: 4, mapa: [
+        [true, false, true, true],
+        [true, true, true, true]
+      ] }] });
+    assert.equal(resposta.status, 200);
+    assert.equal(resposta.body.totalVagas, 7);
+    assert.equal(resposta.body.vagasRemovidas, 1);
+    assert.equal(resposta.body.vagasCriadas, 2);
+    assert.deepEqual(await numerosDasVagas(id), [
+      'Térreo:A1', 'Térreo:A3', 'Térreo:A4', 'Térreo:B1', 'Térreo:B2', 'Térreo:B3', 'Térreo:B4'
+    ]);
+  });
+
+  test('renomeia andar, acrescenta outro e as vagas acompanham', async () => {
+    const { id, andarId } = await criarComMapa();
+    const resposta = await api().put(`/estacionamentos/${id}/andares`)
+      .set('Authorization', usuarios.empresario)
+      .send({ andares: [
+        { id: andarId, nome: 'Piso 1', linhas: 2, colunas: 3, mapa: gradeCheia(2, 3) },
+        andar('Piso 2', 1, 2)
+      ] });
+    assert.equal(resposta.status, 200);
+    assert.equal(resposta.body.totalVagas, 8);
+    const vagas = await numerosDasVagas(id);
+    assert.equal(vagas.filter(v => v.startsWith('Piso 1:')).length, 6);
+    assert.deepEqual(vagas.filter(v => v.startsWith('Piso 2:')), ['Piso 2:A1', 'Piso 2:A2']);
+  });
+
+  test('não apaga vaga ocupada (409) e nada muda', async () => {
+    const { id, andarId } = await criarComMapa();
+    const vagas = await request(ambiente.vagasApp).get(`/vagas/estacionamento/${id}`)
+      .set('Authorization', usuarios.admin);
+    const a1 = vagas.body.find(v => v.numero === 'A1');
+    await request(ambiente.vagasApp).post(`/vagas/${a1.id}/entrada`)
+      .set('Authorization', usuarios.empresario);
+
+    const resposta = await api().put(`/estacionamentos/${id}/andares`)
+      .set('Authorization', usuarios.empresario)
+      .send({ andares: [{ id: andarId, nome: 'Térreo', linhas: 2, colunas: 3, mapa: [
+        [false, true, true], [true, true, true]
+      ] }] });
+    assert.equal(resposta.status, 409);
+    assert.match(resposta.body.mensagem, /A1/);
+    assert.equal((await numerosDasVagas(id)).length, 6);
+  });
+
+  test('vaga apagada some do mapa, mas o histórico dela continua', async () => {
+    const { id, andarId } = await criarComMapa();
+    const vagas = await request(ambiente.vagasApp).get(`/vagas/estacionamento/${id}`)
+      .set('Authorization', usuarios.admin);
+    const a1 = vagas.body.find(v => v.numero === 'A1');
+    const registro = await request(ambiente.vagasApp).post(`/vagas/${a1.id}/entrada`)
+      .set('Authorization', usuarios.empresario);
+    await request(ambiente.vagasApp).post(`/reservas/${registro.body.id}/saida`)
+      .set('Authorization', usuarios.empresario);
+
+    const resposta = await api().put(`/estacionamentos/${id}/andares`)
+      .set('Authorization', usuarios.empresario)
+      .send({ andares: [{ id: andarId, nome: 'Térreo', linhas: 2, colunas: 3, mapa: [
+        [false, true, true], [true, true, true]
+      ] }] });
+    assert.equal(resposta.status, 200);
+    const historico = await request(ambiente.vagasApp)
+      .get(`/vagas/estacionamento/${id}/reservas`)
+      .set('Authorization', usuarios.empresario);
+    assert.equal(historico.body.length, 1);
+    assert.equal(historico.body[0].numero, 'A1');
+  });
+
+  test('operador e proprietário de outro estacionamento não redesenham (403)', async () => {
+    const { id, andarId } = await criarComMapa();
+    const corpo = { andares: [{ id: andarId, nome: 'Térreo', linhas: 1, colunas: 1, mapa: [[true]] }] };
+    for (const usuario of [usuarios.operador, usuarios.outroEmpresario]) {
+      const resposta = await api().put(`/estacionamentos/${id}/andares`)
+        .set('Authorization', usuario).send(corpo);
+      assert.equal(resposta.status, 403);
+    }
+  });
+
+  test('rejeita mapa inválido e andar de outro estacionamento (400)', async () => {
+    const { id, andarId } = await criarComMapa();
+    const semVaga = await api().put(`/estacionamentos/${id}/andares`)
+      .set('Authorization', usuarios.empresario)
+      .send({ andares: [{ id: andarId, nome: 'Térreo', linhas: 1, colunas: 1, mapa: [[false]] }] });
+    assert.equal(semVaga.status, 400);
+    const outro = await api().put(`/estacionamentos/${id}/andares`)
+      .set('Authorization', usuarios.empresario)
+      .send({ andares: [{ id: 99999, nome: 'Térreo', linhas: 1, colunas: 1, mapa: [[true]] }] });
+    assert.equal(outro.status, 400);
+  });
+});
+
 describe('PUT /estacionamentos/:id/responsavel', () => {
   test('admin troca o proprietário e o acesso muda na hora', async () => {
     const resposta = await api().put('/estacionamentos/1/responsavel')

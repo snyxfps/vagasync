@@ -23,8 +23,8 @@ O frontend permite criar uma conta e entrar com e-mail/senha. O Firebase emite u
 O VagaSync é um sistema de gestão do pátio: o motorista não precisa de conta. Há três perfis:
 
 - **Administrador da plataforma:** responsável pelo VagaSync como produto. Cadastra e exclui estacionamentos, desenha o mapa de vagas, define o proprietário de cada estacionamento, gerencia os perfis e tem acesso global aos dados.
-- **Proprietário (empresário):** responsável pelos próprios estacionamentos. Vê a ocupação e os indicadores (ocupação atual, entradas e saídas do dia, permanência média), consulta o histórico de movimentações, configura os dados do estabelecimento e **cria e remove os seus operadores**. Também pode operar.
-- **Operador:** responsável pela operação diária de um estacionamento. Clica numa vaga livre do mapa e informa a placa para registrar a entrada, clica numa vaga ocupada para registrar a saída e consulta a ocupação. Vê apenas os estacionamentos em que foi cadastrado.
+- **Proprietário (empresário):** responsável pelos próprios estacionamentos. Vê a ocupação e os indicadores (ocupação atual, entradas e saídas do dia, permanência média), consulta o histórico de movimentações, configura os dados do estabelecimento, **redesenha o mapa de vagas** e **cria e remove os seus operadores**. Também pode operar.
+- **Operador:** responsável pela operação diária de um estacionamento. Clica numa vaga livre do mapa para marcá-la como ocupada, clica numa vaga ocupada para liberá-la e consulta a ocupação. Não há cadastro de placa: é um controle simples de ocupação. Vê apenas os estacionamentos em que foi cadastrado.
 
 Uma conta criada pela tela de login começa **sem perfil** e não vê nenhum estacionamento até receber um papel.
 
@@ -45,7 +45,9 @@ Esse comando usa a conta de serviço do backend; nunca o exponha como rota públ
 
 O administrador cadastra o estacionamento informando, para cada andar, **quantas vagas cabem na vertical** (fileiras, até 26) e **na horizontal** (colunas, até 40). O sistema desenha uma grade com essas dimensões, e o administrador clica nos quadrados onde **não existe vaga** para apagá-los (é possível segurar e arrastar). Apenas os quadrados que ficam marcados viram vagas, então o número de vagas é o real, e não uma estimativa. Cada vaga recebe uma etiqueta pela posição: fileira (A, B, C…) mais coluna (1, 2, 3…), por exemplo **C2** = 3ª fileira, 2ª coluna. No mesmo formulário o administrador pode escolher o empresário responsável, ou fazer isso depois ao editar o estacionamento.
 
-Na operação, o mapa mostra cada vaga como livre ou ocupada. O operador clica numa vaga livre e informa a placa: a vaga fica ocupada e a contagem começa. Ao clicar numa vaga ocupada, vê a placa, há quanto tempo o carro está ali e quem registrou a entrada, e registra a saída: a vaga é liberada e a permanência fica gravada no histórico. O banco garante que dois operadores não ocupem a mesma vaga ao mesmo tempo.
+Na operação, o mapa mostra cada vaga como livre ou ocupada. O operador clica numa vaga livre e marca como ocupada: a contagem começa. Ao clicar numa vaga ocupada, vê há quanto tempo ela está ocupada e quem registrou, e libera a vaga: a permanência fica gravada no histórico.
+
+O proprietário (ou o admin) também redesenha o mapa em **Editar estacionamento**: muda o tamanho da grade, apaga ou acrescenta vagas e andares. Vagas ocupadas precisam ser liberadas antes de serem apagadas, e o histórico das vagas apagadas é mantido. O banco garante que dois operadores não ocupem a mesma vaga ao mesmo tempo.
 
 ### Limite de requisições
 
@@ -113,7 +115,8 @@ Todas as rotas abaixo exigem `Authorization: Bearer <Firebase ID token>`. A exce
 | PUT | `/estacionamentos/{id}` | Atualiza nome, endereço e cidade (empresário responsável ou admin) |
 | DELETE | `/estacionamentos/{id}` | Remove estacionamento sem vagas ou histórico (admin) |
 | PUT | `/estacionamentos/{id}/responsavel` | Define o empresário responsável, ou `null` para nenhum (admin) |
-| GET | `/estacionamentos/{id}/andares` | Consulta a grade (fileiras × colunas) e o total de vagas de cada andar |
+| GET | `/estacionamentos/{id}/andares` | Consulta a grade (fileiras × colunas), o mapa atual e o total de vagas de cada andar |
+| PUT | `/estacionamentos/{id}/andares` | Redesenha os andares e o mapa (proprietário ou admin); vaga ocupada não pode ser apagada (409) |
 | GET | `/estacionamentos/{id}/disponibilidade` | Consulta vagas no serviço de vagas (usuário autenticado) |
 
 Exemplo de body para criar (grade 2 × 3 com a posição A3 apagada = 5 vagas: A1, A2, B1, B2, B3):
@@ -159,8 +162,8 @@ Exemplo de body para criar (grade 2 × 3 com a posição A3 apagada = 5 vagas: A
 | GET | `/vagas` | Lista todas as vagas (admin) |
 | GET | `/vagas/{id}` | Consulta uma vaga (quem opera o estacionamento) |
 | GET | `/vagas/estacionamento/{estacionamentoId}` | Mapa: vagas com posição, status e o veículo de cada vaga ocupada (quem opera) |
-| POST | `/vagas/{id}/entrada` | Registra a entrada de um veículo com a placa; a vaga fica ocupada (operador, proprietário ou admin) |
-| POST | `/reservas/{id}/saida` | Registra a saída e grava a permanência (operador, proprietário ou admin) |
+| POST | `/vagas/{id}/entrada` | Marca a vaga como ocupada e inicia a contagem (operador, proprietário ou admin) |
+| POST | `/reservas/{id}/saida` | Libera a vaga e grava a permanência (operador, proprietário ou admin) |
 | GET | `/vagas/estacionamento/{estacionamentoId}/reservas` | Histórico de movimentações (proprietário ou admin) |
 | GET | `/vagas/estacionamento/{estacionamentoId}/resumo` | Resumo de disponibilidade (quem opera) |
 | GET | `/vagas/estacionamento/{estacionamentoId}/resumo-setores` | Resumo agrupado por setor (quem opera) |
@@ -185,7 +188,7 @@ As vagas ficam `LIVRE` ou `OCUPADA`. Cada movimentação é um registro em `rese
 ## Arquitetura e persistência
 
 - `estacionamentos-service`: CRUD, cadastro de andares, estimativa de capacidade e agregação da disponibilidade.
-- `vagas-service`: CRUD de vagas, solicitações por placa, aprovação de entrada, registro de saída e histórico de permanência.
+- `vagas-service`: mapa de vagas, ocupação e liberação, histórico de permanência e ajustes manuais de vagas.
 - PostgreSQL em container, com volume persistente.
 - Firebase Authentication para login e Firebase Admin SDK para validação de JWT.
 - Comunicação HTTP entre microsserviços usando `VAGAS_SERVICE_URL`.

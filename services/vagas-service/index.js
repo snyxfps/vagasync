@@ -194,23 +194,15 @@ app.get('/vagas/:id', exigirPapel(pool, estacionamentoDaVaga, OPERACAO), async (
   res.json(resultado.rows[0]);
 });
 
-// Normaliza e valida placas no padrão antigo (ABC1234) e Mercosul (ABC1D23).
-function normalizarPlaca(valor) {
-  const placa = typeof valor === 'string'
-    ? valor.toUpperCase().replace(/[\s-]/g, '')
-    : '';
-  return /^[A-Z]{3}[0-9][A-Z0-9][0-9]{2}$/.test(placa) ? placa : null;
-}
-
 /**
  * @swagger
  * /vagas/{id}/entrada:
  *   post:
- *     summary: Registra a entrada de um veículo na vaga (operador, proprietário ou admin)
+ *     summary: Marca a vaga como ocupada (operador, proprietário ou admin)
  *     description: >
- *       O operador informa a placa do veículo que chegou. A vaga fica ocupada
- *       na hora e a contagem de tempo começa; a saída é registrada em
- *       /reservas/{id}/saida.
+ *       Controle simples de ocupação: a vaga fica ocupada na hora e a contagem
+ *       de tempo começa. Para liberar, use /reservas/{id}/saida com o registro
+ *       devolvido aqui (ou o registroId do mapa).
  *     security:
  *       - bearerAuth: []
  *     tags: [Operação]
@@ -219,28 +211,14 @@ function normalizarPlaca(valor) {
  *         name: id
  *         required: true
  *         schema: { type: integer }
- *     requestBody:
- *       required: true
- *       content:
- *         application/json:
- *           schema:
- *             type: object
- *             required: [placa]
- *             properties:
- *               placa: { type: string, example: ABC1D23 }
  *     responses:
  *       201:
- *         description: Entrada registrada
+ *         description: Vaga ocupada
  *       409:
  *         description: Vaga não está livre
  */
 app.post('/vagas/:id/entrada', exigirPapel(pool, estacionamentoDaVaga, OPERACAO), async (req, res) => {
   const id = Number(req.params.id);
-  const placa = normalizarPlaca(req.body?.placa);
-  if (!placa) {
-    return res.status(400).json({ mensagem: 'Informe uma placa válida (ex.: ABC1D23)' });
-  }
-
   const cliente = await pool.connect();
   try {
     await cliente.query('BEGIN');
@@ -258,13 +236,13 @@ app.post('/vagas/:id/entrada', exigirPapel(pool, estacionamentoDaVaga, OPERACAO)
     }
     const resultado = await cliente.query(
       `INSERT INTO reservas_veiculos
-        (estacionamento_id, vaga_id, numero_vaga, setor, usuario_uid, placa,
+        (estacionamento_id, vaga_id, numero_vaga, setor, usuario_uid,
          status, approved_at, decision_by, origem)
-       SELECT "estacionamentoId", id, numero, setor, $1, $2,
+       SELECT "estacionamentoId", id, numero, setor, $1,
          'APROVADA', NOW(), $1, 'BALCAO'
-       FROM vagas WHERE id = $3
-       RETURNING id, vaga_id, numero_vaga, setor, placa, status, approved_at`,
-      [req.user.uid, placa, id]
+       FROM vagas WHERE id = $2
+       RETURNING id, vaga_id, numero_vaga, setor, status, approved_at`,
+      [req.user.uid, id]
     );
     await cliente.query(`UPDATE vagas SET status = 'OCUPADA' WHERE id = $1`, [id]);
     await cliente.query('COMMIT');
@@ -765,11 +743,11 @@ async function initDatabase() {
     CREATE TABLE IF NOT EXISTS reservas_veiculos (
       id SERIAL PRIMARY KEY,
       estacionamento_id INTEGER NOT NULL,
-      vaga_id INTEGER NOT NULL,
+      vaga_id INTEGER,
       numero_vaga TEXT NOT NULL,
       setor TEXT NOT NULL,
       usuario_uid TEXT NOT NULL,
-      placa TEXT NOT NULL,
+      placa TEXT,
       status TEXT NOT NULL
         CHECK (status IN ('PENDENTE', 'APROVADA', 'REJEITADA', 'CANCELADA', 'FINALIZADA')),
       requested_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
@@ -787,7 +765,29 @@ async function initDatabase() {
       ) THEN
         ALTER TABLE reservas_veiculos
           ADD CONSTRAINT reservas_veiculos_vaga_fk
-          FOREIGN KEY (vaga_id) REFERENCES vagas(id) ON DELETE RESTRICT;
+          FOREIGN KEY (vaga_id) REFERENCES vagas(id) ON DELETE SET NULL;
+      END IF;
+    END
+    $$
+  `);
+  // Controle de ocupação sem placa; e quando o proprietário redesenha o mapa,
+  // a vaga apagada some, mas o histórico dela fica (vaga_id passa a NULL).
+  await pool.query(`
+    ALTER TABLE reservas_veiculos
+      ALTER COLUMN placa DROP NOT NULL,
+      ALTER COLUMN vaga_id DROP NOT NULL
+  `);
+  await pool.query(`
+    DO $$
+    BEGIN
+      IF EXISTS (
+        SELECT 1 FROM pg_constraint
+        WHERE conname = 'reservas_veiculos_vaga_fk' AND confdeltype <> 'n'
+      ) THEN
+        ALTER TABLE reservas_veiculos DROP CONSTRAINT reservas_veiculos_vaga_fk;
+        ALTER TABLE reservas_veiculos
+          ADD CONSTRAINT reservas_veiculos_vaga_fk
+          FOREIGN KEY (vaga_id) REFERENCES vagas(id) ON DELETE SET NULL;
       END IF;
     END
     $$

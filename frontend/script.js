@@ -153,8 +153,8 @@ async function carregarDisponibilidade(estacionamentoId, area) {
 
 // ---------------------------------------------------------------------------
 // Mapa de vagas estilo cinema: a mesma grade desenhada no cadastro.
-// Quem vê o mapa opera o estacionamento: clica numa vaga livre para registrar
-// a entrada de um veículo, ou numa ocupada para ver a placa e registrar a saída.
+// Quem vê o mapa opera o estacionamento: clica numa vaga livre para marcá-la
+// como ocupada, ou numa ocupada para liberá-la (controle simples de ocupação).
 // ---------------------------------------------------------------------------
 function criarCelulaMapa(vaga, estacionamentoId, area, gestao) {
   const celula = document.createElement('button');
@@ -162,8 +162,7 @@ function criarCelulaMapa(vaga, estacionamentoId, area, gestao) {
   const ocupada = vaga.status !== 'LIVRE';
   celula.classList.add('mapa-vaga', ocupada ? 'mapa-vaga-ocupada' : 'mapa-vaga-livre');
   celula.textContent = vaga.numero;
-  celula.title = `${vaga.numero} · ${ocupada ? 'ocupada' : 'livre'}` +
-    (vaga.placa ? ` · ${vaga.placa}` : '');
+  celula.title = `${vaga.numero} · ${ocupada ? `ocupada ${tempoDesde(vaga.entradaEm)}`.trim() : 'livre'}`;
   celula.setAttribute('aria-label', celula.title);
   celula.addEventListener('click', () => abrirVaga(vaga, estacionamentoId, area, gestao));
   return celula;
@@ -190,7 +189,7 @@ function renderizarMapa(estacionamentoId, vagas, andares, area, gestao) {
   mapa.appendChild(legenda);
   mapa.appendChild(criarElemento(
     'p',
-    'Clique numa vaga livre para registrar a entrada de um veículo, ou numa ocupada para ver a placa e registrar a saída.',
+    'Clique numa vaga livre para marcá-la como ocupada, ou numa ocupada para liberá-la.',
     'instrucao-mapa'
   ));
 
@@ -276,55 +275,34 @@ function abrirVaga(vaga, estacionamentoId, area, gestao) {
 
   if (vaga.status === 'LIVRE') {
     vagaDialogConteudo.appendChild(criarElemento(
-      'p', 'Vaga livre. Informe a placa do veículo que está entrando.', 'texto-reserva'
+      'p', 'Vaga livre. Um veículo estacionou aqui?', 'texto-reserva'
     ));
-    const label = document.createElement('label');
-    label.classList.add('campo-dialogo');
-    label.appendChild(criarElemento('span', 'Placa do veículo'));
-    const placa = document.createElement('input');
-    placa.type = 'text';
-    placa.maxLength = 8;
-    placa.placeholder = 'ABC1D23';
-    placa.autocomplete = 'off';
-    label.appendChild(placa);
-    vagaDialogConteudo.appendChild(label);
-    const registrar = botaoAcao('Registrar entrada', async () => {
-      await requisitarApi(`/vagas/${vaga.id}/entrada`, API_VAGAS, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ placa: placa.value })
-      });
-      await recarregar(`Entrada registrada na vaga ${vaga.numero}.`);
+    const ocupar = botaoAcao('Marcar como ocupada', async () => {
+      await requisitarApi(`/vagas/${vaga.id}/entrada`, API_VAGAS, { method: 'POST' });
+      await recarregar(`Vaga ${vaga.numero} ocupada.`);
     });
-    placa.addEventListener('keydown', evento => {
-      if (evento.key === 'Enter') {
-        evento.preventDefault();
-        registrar.click();
-      }
-    });
-    acoes.appendChild(registrar);
+    acoes.appendChild(ocupar);
     vagaDialogConteudo.appendChild(acoes);
     vagaDialog.showModal();
-    placa.focus();
+    ocupar.focus();
     return;
   }
 
   if (vaga.registroId) {
     vagaDialogConteudo.append(
-      criarElemento('p', `Placa: ${vaga.placa}`, 'placa-destaque'),
+      criarElemento('p', `Ocupada ${tempoDesde(vaga.entradaEm)}`, 'placa-destaque'),
       criarElemento(
         'p',
-        `No local ${tempoDesde(vaga.entradaEm)}` +
-          (vaga.registradoPor ? ` · entrada registrada por ${vaga.registradoPor}` : '') + '.',
+        vaga.registradoPor ? `Ocupação registrada por ${vaga.registradoPor}.` : 'Vaga ocupada.',
         'texto-reserva'
       )
     );
-    acoes.appendChild(botaoAcao('Registrar saída', async () => {
+    acoes.appendChild(botaoAcao('Liberar vaga', async () => {
       const resultado = await requisitarApi(`/reservas/${vaga.registroId}/saida`, API_VAGAS, {
         method: 'POST'
       });
       await recarregar(
-        `Saída de ${resultado.placa} registrada. Permanência: ${formatarDuracao(resultado.duration_seconds)}.`
+        `Vaga ${vaga.numero} liberada. Permanência: ${formatarDuracao(resultado.duration_seconds)}.`
       );
     }));
   } else {
@@ -454,17 +432,17 @@ function renderizarPainelGestao(estacionamentoId, indicadores, operadores, histo
     linha.classList.add('reserva-item');
     const detalhes = document.createElement('div');
     const situacao = movimento.status === 'APROVADA'
-      ? `no pátio ${tempoDesde(movimento.entradaEm)}`
+      ? `ocupada ${tempoDesde(movimento.entradaEm)}`
       : `permanência de ${formatarDuracao(movimento.duracaoSegundos)}`;
     detalhes.append(
-      criarElemento('strong', `${movimento.placa} · ${movimento.numero}`),
+      criarElemento('strong', `Vaga ${movimento.numero}`),
       criarElemento('span', `${movimento.setor} · ${situacao}`),
       criarElemento('span', movimento.registradoPor ? `Registrado por ${movimento.registradoPor}` : '')
     );
     linha.appendChild(detalhes);
     linha.appendChild(criarElemento(
       'span',
-      movimento.status === 'APROVADA' ? 'No pátio' : 'Saiu',
+      movimento.status === 'APROVADA' ? 'Ocupada' : 'Liberada',
       movimento.status === 'APROVADA' ? 'vaga-status-ocupada' : 'vaga-status-livre'
     ));
     listaMovimentos.appendChild(linha);
@@ -524,7 +502,7 @@ function abrirCadastroOperador(estacionamentoId, area) {
     container => {
       container.appendChild(criarElemento(
         'p',
-        'O operador registra entradas e saídas neste estacionamento. Passe a ele o e-mail e a senha; ele pode trocá-la depois.',
+        'O operador marca as vagas como ocupadas ou livres neste estacionamento. Passe a ele o e-mail e a senha; ele pode trocá-la depois.',
         'explicacao-estimativa'
       ));
     }
@@ -721,7 +699,8 @@ function adicionarGrupoAndar(container, valores = {}) {
   rolagem.appendChild(grade);
 
   // Estado da grade: true = vaga, false = sem vaga.
-  let mapa = [];
+  // Na edição, começa com o mapa atual do andar.
+  let mapa = Array.isArray(valores.mapa) ? valores.mapa.map(fileira => [...fileira]) : [];
 
   function atualizarContador() {
     const total = mapa.flat().filter(Boolean).length;
@@ -793,6 +772,7 @@ function adicionarGrupoAndar(container, valores = {}) {
 
   grupo.append(nomeLabel, dimensoes, instrucao, atalhos, rolagem, remover);
   grupo.lerAndar = () => ({
+    ...(valores.id ? { id: valores.id } : {}),
     nome: nome.value.trim(),
     linhas: mapa.length,
     colunas: mapa[0].length,
@@ -854,10 +834,21 @@ async function criarCampoResponsavel(valorAtual) {
 
 async function salvarEstacionamento(estacionamento) {
   const editando = Boolean(estacionamento);
-  adminDialog.classList.toggle('dialog-largo', !editando);
+  adminDialog.classList.add('dialog-largo');
   const campoResponsavel = usuarioAdmin
     ? await criarCampoResponsavel(estacionamento?.responsavelUid)
     : null;
+  // Na edição, o proprietário (ou o admin) também redesenha o mapa de vagas.
+  let andaresAtuais = [];
+  if (editando) {
+    try {
+      andaresAtuais = await requisitarApi(`/estacionamentos/${estacionamento.id}/andares`);
+    } catch (erro) {
+      console.error(erro);
+    }
+  }
+  const mapaEditavel = editando && andaresAtuais.length > 0 &&
+    andaresAtuais.every(andar => Array.isArray(andar.mapa));
 
   abrirFormularioAdmin(
     editando ? 'Editar estacionamento' : 'Novo estacionamento',
@@ -896,6 +887,15 @@ async function salvarEstacionamento(estacionamento) {
             }
           );
         }
+        if (mapaEditavel) {
+          const andares = [...adminCampos.querySelectorAll('.grupo-andar')]
+            .map(grupo => grupo.lerAndar());
+          await requisitarApi(`/estacionamentos/${estacionamento.id}/andares`, API_ESTACIONAMENTOS, {
+            method: 'PUT',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ andares })
+          });
+        }
       }
       await carregarEstacionamentos();
       document.getElementById('app-status').textContent =
@@ -903,11 +903,20 @@ async function salvarEstacionamento(estacionamento) {
     },
     container => {
       if (campoResponsavel) container.appendChild(campoResponsavel);
-      if (editando) return;
+      if (editando && !mapaEditavel) {
+        container.appendChild(criarElemento(
+          'p',
+          'Este estacionamento foi criado no modelo antigo, sem mapa: aqui só é possível editar os dados.',
+          'explicacao-estimativa'
+        ));
+        return;
+      }
 
       const explicacao = criarElemento(
         'p',
-        'Para cada andar, informe quantas vagas cabem na vertical e na horizontal. Depois apague os quadrados onde não existe vaga: o número de vagas é exatamente o que ficar marcado.',
+        editando
+          ? 'Ajuste o mapa de vagas: mude o tamanho da grade, apague ou acrescente vagas e andares. Vagas ocupadas precisam ser liberadas antes de serem apagadas; o histórico das vagas apagadas é mantido.'
+          : 'Para cada andar, informe quantas vagas cabem na vertical e na horizontal. Depois apague os quadrados onde não existe vaga: o número de vagas é exatamente o que ficar marcado.',
         'explicacao-estimativa'
       );
       const andares = document.createElement('div');
@@ -919,7 +928,11 @@ async function salvarEstacionamento(estacionamento) {
         adicionarGrupoAndar(andares, { nome: proximo === 0 ? 'Térreo' : `${proximo}º Andar` });
       });
       container.append(explicacao, andares, adicionar, total);
-      adicionarGrupoAndar(andares, { nome: 'Térreo' });
+      if (mapaEditavel) {
+        andaresAtuais.forEach(andar => adicionarGrupoAndar(andares, andar));
+      } else {
+        adicionarGrupoAndar(andares, { nome: 'Térreo' });
+      }
     }
   );
 }

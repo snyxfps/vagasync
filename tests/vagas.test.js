@@ -45,7 +45,7 @@ describe('Consulta de vagas', () => {
     assert.equal((await api().get('/vagas/abc').set('Authorization', usuarios.admin)).status, 400);
   });
 
-  test('mapa do estacionamento mostra a placa de quem está na vaga', async () => {
+  test('mapa do estacionamento mostra quem ocupou a vaga e o registro', async () => {
     await entrada(1);
     const resposta = await api().get('/vagas/estacionamento/1')
       .set('Authorization', usuarios.operador);
@@ -53,9 +53,9 @@ describe('Consulta de vagas', () => {
     assert.deepEqual(resposta.body.map(v => v.numero).sort(), ['A01', 'A02', 'B01']);
     const vaga = resposta.body.find(v => v.id === 1);
     assert.equal(vaga.status, 'OCUPADA');
-    assert.equal(vaga.placa, 'ABC1D23');
     assert.equal(vaga.registradoPor, 'Ana Operadora');
     assert.ok(vaga.registroId);
+    assert.ok(vaga.entradaEm);
   });
 
   test('mapa de outro estacionamento e conta sem perfil recebem 403', async () => {
