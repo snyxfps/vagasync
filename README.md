@@ -81,7 +81,7 @@ Endereços locais:
 - Swagger de estacionamentos: <http://localhost:3001/api-docs>
 - Swagger de vagas: <http://localhost:3002/api-docs>
 
-Os serviços criam suas tabelas e dados de demonstração na primeira inicialização. O PostgreSQL usa o volume `postgres-data`, portanto os dados permanecem após reiniciar os containers. Para encerrar, execute `docker compose down`; para também apagar os dados persistidos, remova o volume nomeado explicitamente com `docker compose down --volumes`.
+Os serviços criam suas tabelas na primeira inicialização, e o banco começa **vazio**: o administrador cria o primeiro estacionamento pelo mapa. Para criar dois estacionamentos de exemplo (VagaSync Centro e VagaSync Moinhos) num banco novo, defina `DADOS_EXEMPLO=true` no `.env`; eles são criados uma única vez. O PostgreSQL usa o volume `postgres-data`, portanto os dados permanecem após reiniciar os containers. Para encerrar, execute `docker compose down`; para também apagar os dados persistidos, remova o volume nomeado explicitamente com `docker compose down --volumes`.
 
 ## Testes de integração
 

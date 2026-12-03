@@ -186,6 +186,40 @@ function mapaDoAndar(andar, vagas) {
   return mapa;
 }
 
+/**
+ * @swagger
+ * /estacionamentos/{id}/andares:
+ *   get:
+ *     summary: Lista os andares e o mapa atual de vagas (operador, proprietário ou admin)
+ *     description: >
+ *       Cada andar traz a grade (linhas = vagas na vertical, colunas = vagas na
+ *       horizontal), o total de vagas e o "mapa": uma lista por fileira, com
+ *       true onde existe vaga e false onde não existe. Andares do modelo antigo,
+ *       sem grade, vêm com mapa null.
+ *     security:
+ *       - bearerAuth: []
+ *     tags:
+ *       - Estacionamentos
+ *     parameters:
+ *       - in: path
+ *         name: id
+ *         required: true
+ *         schema: { type: integer }
+ *     responses:
+ *       200:
+ *         description: Andares do estacionamento
+ *         content:
+ *           application/json:
+ *             example:
+ *               - id: 1
+ *                 nome: Térreo
+ *                 linhas: 2
+ *                 colunas: 3
+ *                 capacidade: 5
+ *                 mapa: [[true, true, false], [true, true, true]]
+ *       403:
+ *         description: Sem acesso a este estacionamento
+ */
 app.get('/estacionamentos/:id/andares', exigirOperacao, async (req, res) => {
   const id = req.estacionamentoId;
   const [andares, vagas] = await Promise.all([
