@@ -82,6 +82,24 @@ Endereços locais:
 
 Os serviços criam suas tabelas e dados de demonstração na primeira inicialização. O PostgreSQL usa o volume `postgres-data`, portanto os dados permanecem após reiniciar os containers. Para encerrar, execute `docker compose down`; para também apagar os dados persistidos, remova o volume nomeado explicitamente com `docker compose down --volumes`.
 
+## Testes de integração
+
+Os testes sobem os dois serviços de verdade (Express + PostgreSQL) e fazem requisições HTTP contra eles com `supertest`, usando o runner nativo do Node (`node:test`). Eles cobrem autenticação (401), permissões por perfil (403), o CRUD de estacionamentos e vagas, o fluxo pedido → aprovação → saída, as regras da reserva, pedidos simultâneos e a comunicação entre os microsserviços.
+
+Requisitos: Node.js 22+ e o PostgreSQL do Compose em execução. Não é necessário configurar o Firebase.
+
+```powershell
+npm install
+docker compose up -d db
+npm test
+```
+
+- Os testes usam um banco separado, `vagasync_test`, criado automaticamente no mesmo container. Os dados do app (`vagasync`) não são alterados.
+- O login do Firebase é simulado: um token no formato `teste:<uid>:<perfis>` (por exemplo, `teste:empresario-1:entrepreneur`) é aceito como usuário autenticado. A simulação existe apenas nos testes.
+- Os limites de requisição ficam desligados nas rotas durante os testes e são verificados à parte.
+- Se o `.env` definir outro `POSTGRES_PASSWORD`, exporte a mesma variável antes de rodar `npm test`.
+- Testes marcados como `TODO` documentam bugs conhecidos: eles rodam e aparecem no relatório, mas não reprovam a suíte.
+
 ## APIs
 
 Todas as rotas abaixo exigem `Authorization: Bearer <Firebase ID token>`. A exceção são `/health` e `/api-docs`.

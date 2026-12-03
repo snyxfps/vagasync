@@ -873,8 +873,7 @@ app.use((erro, req, res, next) => {
   res.status(500).json({ mensagem: 'Erro interno do servidor' });
 });
 
-async function start() {
-  await initializeFirebaseAuth();
+async function initDatabase() {
   await pool.query(`
     CREATE TABLE IF NOT EXISTS vagas (
       id SERIAL PRIMARY KEY,
@@ -955,12 +954,23 @@ async function start() {
       COALESCE((SELECT MAX(id) FROM vagas), 1)
     )
   `);
+}
+
+async function start() {
+  await initializeFirebaseAuth();
+  await initDatabase();
   app.listen(PORT, () => {
     console.log(`Vagas Service rodando na porta ${PORT}`);
   });
 }
 
-start().catch(erro => {
-  console.error('Não foi possível iniciar o serviço de vagas:', erro);
-  process.exitCode = 1;
-});
+// Só sobe o servidor quando executado diretamente (node index.js);
+// ao ser importado pelos testes, apenas expõe o app e o banco.
+if (require.main === module) {
+  start().catch(erro => {
+    console.error('Não foi possível iniciar o serviço de vagas:', erro);
+    process.exitCode = 1;
+  });
+}
+
+module.exports = { app, pool, initDatabase };
