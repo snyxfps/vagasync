@@ -55,11 +55,27 @@
       <section id="admin-tools" class="ferramentas-admin" hidden>
         <div>
           <span id="selo-perfil" class="selo-admin">ADMINISTRADOR</span>
-          <h2>Gerenciar estacionamentos</h2>
-          <p>Cadastre estacionamentos, acompanhe solicitações e gerencie entradas e saídas.</p>
+          <h2 id="titulo-ferramentas">Gerenciar estacionamentos</h2>
+          <p id="descricao-ferramentas">Cadastre estacionamentos, acompanhe solicitações e gerencie entradas e saídas.</p>
         </div>
         <button id="novo-estacionamento" type="button">+ Novo estacionamento</button>
       </section>
+      <nav id="abas-admin" class="abas-admin" aria-label="Painel do administrador" hidden>
+        <button id="aba-botao-estacionamentos" type="button" class="aba" aria-selected="true">Estacionamentos</button>
+        <button id="aba-botao-usuarios" type="button" class="aba" aria-selected="false">Usuários</button>
+      </nav>
+      <section id="painel-usuarios" class="painel-usuarios" hidden>
+        <div class="painel-usuarios-cabecalho">
+          <div>
+            <h2>Usuários cadastrados</h2>
+            <p>Os usuários aparecem aqui depois do primeiro acesso ao app. Torne um usuário empresário para poder defini-lo como responsável por um estacionamento.</p>
+          </div>
+          <button id="atualizar-usuarios" type="button" class="secundario">Atualizar</button>
+        </div>
+        <p id="usuarios-status" class="status-aplicacao" role="status" aria-live="polite"></p>
+        <div id="lista-usuarios" class="lista-usuarios"></div>
+      </section>
+      <div id="aba-estacionamentos">
       <section class="painel-filtros" aria-label="Filtros de estacionamentos">
         <label class="campo-busca" for="filtro-busca">
           <span aria-hidden="true">⌕</span>
@@ -87,6 +103,7 @@
       <div id="lista-estacionamentos">
         <p>Carregando estacionamentos...</p>
       </div>
+      </div>
     </section>
   </main>
 
@@ -108,7 +125,7 @@
     <form id="reserva-form">
       <button id="fechar-reserva" class="fechar-dialogo" type="button" aria-label="Fechar">×</button>
       <span class="sobretitulo">SOLICITAÇÃO DE VAGA</span>
-      <h2>Informe a placa do veículo</h2>
+      <h2 id="reserva-dialog-titulo">Informe a placa do veículo</h2>
       <label class="campo-dialogo" for="placa-veiculo">
         <span>Placa</span>
         <input id="placa-veiculo" name="placa" type="text" maxlength="8" placeholder="ABC1D23" autocomplete="off" required>
@@ -120,6 +137,16 @@
         <button id="enviar-reserva" type="submit">Enviar solicitação</button>
       </div>
     </form>
+  </dialog>
+
+  <dialog id="vaga-dialog" class="dialog-admin">
+    <div class="conteudo-vaga-dialog">
+      <button id="fechar-vaga-dialog" class="fechar-dialogo" type="button" aria-label="Fechar">×</button>
+      <span class="sobretitulo">CONTROLE DA VAGA</span>
+      <h2 id="vaga-dialog-titulo"></h2>
+      <div id="vaga-dialog-conteudo" class="campos-dialogo"></div>
+      <p id="vaga-dialog-status" role="status" aria-live="polite"></p>
+    </div>
   </dialog>
 
   <script src="https://www.gstatic.com/firebasejs/10.14.1/firebase-app-compat.js"></script>

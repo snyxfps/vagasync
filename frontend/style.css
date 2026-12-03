@@ -664,6 +664,16 @@ button.secundario:hover {
   color: #b85932;
 }
 
+.resumo-vagas .status-pendente {
+  background: #fff7dc;
+  color: #94700f;
+}
+
+.botao-vaga.botao-solicitar:disabled {
+  cursor: not-allowed;
+  opacity: 0.45;
+}
+
 .controle-empresario {
   margin-top: 20px;
   padding-top: 16px;
@@ -900,6 +910,374 @@ button.secundario:hover {
 .acoes-dialogo button:disabled {
   cursor: wait;
   opacity: 0.65;
+}
+
+/* ---- Mapa de vagas (estilo cinema) ---- */
+.mapa-estacionamento {
+  display: grid;
+  gap: 10px;
+  margin-top: 14px;
+}
+
+.mapa-estacionamento h4 {
+  margin: 0;
+  color: #31574a;
+  font-size: 13px;
+}
+
+.legenda-mapa {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12px;
+  color: #5c6e68;
+  font-size: 11px;
+}
+
+.legenda-mapa span {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.legenda-mapa i {
+  display: inline-block;
+  width: 12px;
+  height: 12px;
+  border-radius: 3px;
+}
+
+.instrucao-mapa {
+  margin: 0;
+  color: #74867e;
+  font-size: 11px;
+  line-height: 1.5;
+}
+
+.mapa-andar {
+  display: grid;
+  gap: 6px;
+}
+
+.mapa-andar-nome {
+  color: #31574a;
+  font-size: 12px;
+  font-weight: 700;
+}
+
+.mapa-rolagem {
+  overflow: auto;
+  max-height: 360px;
+  padding: 10px;
+  border: 1px solid #e3ece8;
+  border-radius: 10px;
+  background: #f6f9f7;
+}
+
+.mapa-grade {
+  --tamanho-mapa: 34px;
+  display: grid;
+  gap: 4px;
+  width: max-content;
+}
+
+.mapa-grade-livre {
+  display: flex;
+  flex-wrap: wrap;
+  width: auto;
+}
+
+.mapa-vazio {
+  width: var(--tamanho-mapa);
+  height: var(--tamanho-mapa);
+}
+
+.mapa-vaga {
+  display: grid;
+  width: var(--tamanho-mapa);
+  min-height: var(--tamanho-mapa);
+  height: var(--tamanho-mapa);
+  place-items: center;
+  padding: 0;
+  border-radius: 6px 6px 3px 3px;
+  box-shadow: none;
+  font-size: 9px;
+  font-weight: 700;
+}
+
+.mapa-vaga:hover:not(:disabled) {
+  transform: translateY(-1px) scale(1.06);
+}
+
+.mapa-vaga:disabled {
+  cursor: default;
+}
+
+.mapa-vaga-livre,
+.mapa-vaga.mapa-vaga-livre { background: var(--verde); color: #fff; }
+.mapa-vaga.mapa-vaga-livre:hover:not(:disabled) { background: var(--verde-escuro); }
+.mapa-vaga.mapa-vaga-livre:disabled { opacity: 0.45; cursor: not-allowed; }
+
+.mapa-vaga-pendente,
+.mapa-vaga.mapa-vaga-pendente { background: #f2c94c; color: #5c4605; }
+.mapa-vaga.mapa-vaga-pendente:hover:not(:disabled) { background: #e6b82f; }
+
+.mapa-vaga-ocupada,
+.mapa-vaga.mapa-vaga-ocupada { background: #d9534f; color: #fff; }
+.mapa-vaga.mapa-vaga-ocupada:hover:not(:disabled) { background: #c2413d; }
+
+.mapa-vaga-minha,
+.mapa-vaga.mapa-vaga-minha { background: #2f6fde; color: #fff; }
+.mapa-vaga.mapa-vaga-minha:hover:not(:disabled) { background: #2358b8; }
+
+.dialog-admin .conteudo-vaga-dialog {
+  position: relative;
+  padding: 30px;
+}
+
+.placa-destaque {
+  margin: 0;
+  color: #18362e;
+  font-family: 'Manrope', sans-serif;
+  font-size: 22px;
+  font-weight: 800;
+  letter-spacing: 1px;
+}
+
+#vaga-dialog-status {
+  min-height: 18px;
+  margin: 12px 0 0;
+  color: #a83e3e;
+  font-size: 12px;
+}
+
+/* ---- Abas do administrador ---- */
+.abas-admin {
+  display: inline-flex;
+  gap: 4px;
+  margin: 0 0 18px;
+  padding: 4px;
+  border: 1px solid var(--borda);
+  border-radius: 12px;
+  background: #fff;
+}
+
+.abas-admin .aba {
+  min-height: 36px;
+  padding: 0 16px;
+  border-radius: 9px;
+  background: transparent;
+  color: #53665e;
+  box-shadow: none;
+}
+
+.abas-admin .aba:hover {
+  background: #f1f7f4;
+  color: #204638;
+}
+
+.abas-admin .aba[aria-selected="true"] {
+  background: var(--verde);
+  color: #fff;
+}
+
+/* ---- Painel de usuários ---- */
+.painel-usuarios {
+  padding: 20px;
+  border: 1px solid var(--borda);
+  border-radius: 16px;
+  background: #fff;
+  box-shadow: var(--sombra);
+}
+
+.painel-usuarios-cabecalho {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 16px;
+  margin-bottom: 8px;
+}
+
+.painel-usuarios h2 {
+  margin: 0 0 4px;
+  color: #204638;
+  font-family: 'Manrope', sans-serif;
+  font-size: 18px;
+}
+
+.painel-usuarios-cabecalho p {
+  max-width: 620px;
+  margin: 0;
+  color: #71847b;
+  font-size: 12px;
+  line-height: 1.5;
+}
+
+.lista-usuarios {
+  display: grid;
+  gap: 8px;
+}
+
+.usuario-item {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto auto;
+  align-items: center;
+  gap: 12px;
+  padding: 12px 14px;
+  border: 1px solid #e8efeb;
+  border-radius: 11px;
+  background: #fbfdfc;
+}
+
+.usuario-identificacao {
+  display: grid;
+  gap: 3px;
+  min-width: 0;
+}
+
+.usuario-identificacao strong {
+  overflow: hidden;
+  color: #1f3d33;
+  font-size: 14px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.usuario-identificacao span {
+  color: #74867e;
+  font-size: 12px;
+}
+
+.selo-perfil-admin,
+.selo-perfil-empresario,
+.selo-perfil-cliente {
+  padding: 4px 9px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 700;
+  white-space: nowrap;
+}
+
+.selo-perfil-admin { background: #e8e5fb; color: #4b3fa6; }
+.selo-perfil-empresario { background: #dff3e7; color: #21744f; }
+.selo-perfil-cliente { background: #eef2f1; color: #5c6e68; }
+
+.responsavel-vazio { color: #a2702b; }
+
+.ajuda-campo {
+  color: #8a6a2f;
+  font-size: 11px;
+  font-weight: 400;
+}
+
+/* ---- Cadastro com mapa de vagas ---- */
+.dialog-admin.dialog-largo {
+  width: min(980px, calc(100% - 28px));
+  max-height: 92vh;
+}
+
+.dimensoes-andar {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 12px;
+}
+
+.instrucao-grade {
+  margin: 0;
+  color: #60786c;
+  font-size: 12px;
+  line-height: 1.5;
+}
+
+.atalhos-grade {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+
+.contador-grade {
+  margin-right: auto;
+  color: var(--verde-escuro);
+  font-size: 13px;
+}
+
+.contador-grade.contador-vazio { color: #a83e3e; }
+
+.grade-rolagem {
+  overflow: auto;
+  max-height: 420px;
+  padding: 10px;
+  border: 1px solid #e3ece8;
+  border-radius: 10px;
+  background: #f6f9f7;
+}
+
+.grade-andar {
+  --tamanho-vaga: 34px;
+  display: grid;
+  gap: 4px;
+  width: max-content;
+  user-select: none;
+  touch-action: none;
+}
+
+.celula-vaga {
+  display: grid;
+  width: var(--tamanho-vaga);
+  min-height: var(--tamanho-vaga);
+  height: var(--tamanho-vaga);
+  place-items: center;
+  padding: 0;
+  border: 1px solid #0f7656;
+  border-radius: 6px;
+  background: var(--verde);
+  color: #fff;
+  box-shadow: none;
+  font-size: 9px;
+  font-weight: 700;
+  cursor: pointer;
+}
+
+.celula-vaga:hover {
+  transform: none;
+  background: var(--verde-escuro);
+  color: #fff;
+}
+
+.celula-vaga.vaga-apagada {
+  border: 1px dashed #c8d4cf;
+  background: transparent;
+  color: #b3c1bb;
+}
+
+.celula-vaga.vaga-apagada:hover {
+  background: #e9efec;
+  color: #8fa29a;
+}
+
+.total-vagas-form {
+  margin: 4px 0 0;
+  color: #204638;
+  font-weight: 700;
+}
+
+@media (max-width: 560px) {
+  .usuario-item {
+    grid-template-columns: minmax(0, 1fr) auto;
+  }
+
+  .usuario-item .botao-admin {
+    grid-column: 1 / -1;
+    justify-self: start;
+  }
+
+  .painel-usuarios-cabecalho {
+    flex-direction: column;
+  }
+
+  .grade-andar {
+    --tamanho-vaga: 28px;
+  }
 }
 
 @media (max-width: 850px) {
