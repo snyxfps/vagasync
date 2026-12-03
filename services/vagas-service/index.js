@@ -9,6 +9,8 @@ const {
   requireAuth,
   requireParkingManager
 } = require('../shared/auth');
+const { ensureUsersTable, createProfileLoader } = require('../shared/perfis');
+const { runSeedOnce } = require('../shared/seeds');
 const {
   limitByIp,
   limitByUser,
@@ -150,6 +152,7 @@ app.get('/health', (req, res) => {
 
 app.use(limitByIp);
 app.use(requireAuth);
+app.use(createProfileLoader(pool));
 app.use(limitByUser);
 app.use(limitWrites);
 app.use(express.json());
@@ -170,11 +173,11 @@ app.get('/vagas', async (req, res) => {
   const resultado = await pool.query(
     `SELECT vagas.id, vagas."estacionamentoId", vagas.setor,
        vagas.numero, vagas.status,
-       COALESCE(reserva.usuario_uid = $1, false) AS "reservadaPorMim",
-       CASE WHEN reserva.usuario_uid = $1 THEN reserva.id END AS "reservaId"
+       COALESCE(reserva.usuario_uid = $1 AND reserva.origem = 'APP', false) AS "reservadaPorMim",
+       CASE WHEN reserva.usuario_uid = $1 AND reserva.origem = 'APP' THEN reserva.id END AS "reservaId"
      FROM vagas
      LEFT JOIN LATERAL (
-       SELECT id, usuario_uid FROM reservas_veiculos r
+       SELECT id, usuario_uid, origem FROM reservas_veiculos r
        WHERE r.vaga_id = vagas.id AND r.status IN ('PENDENTE', 'APROVADA')
        LIMIT 1
      ) reserva ON true
@@ -211,11 +214,11 @@ app.get('/vagas/:id', async (req, res) => {
   const resultado = await pool.query(
     `SELECT vagas.id, vagas."estacionamentoId", vagas.setor,
        vagas.numero, vagas.status,
-       COALESCE(reserva.usuario_uid = $2, false) AS "reservadaPorMim",
-       CASE WHEN reserva.usuario_uid = $2 THEN reserva.id END AS "reservaId"
+       COALESCE(reserva.usuario_uid = $2 AND reserva.origem = 'APP', false) AS "reservadaPorMim",
+       CASE WHEN reserva.usuario_uid = $2 AND reserva.origem = 'APP' THEN reserva.id END AS "reservaId"
      FROM vagas
      LEFT JOIN LATERAL (
-       SELECT id, usuario_uid FROM reservas_veiculos r
+       SELECT id, usuario_uid, origem FROM reservas_veiculos r
        WHERE r.vaga_id = vagas.id AND r.status IN ('PENDENTE', 'APROVADA')
        LIMIT 1
      ) reserva ON true
@@ -258,15 +261,21 @@ app.get('/vagas/:id', async (req, res) => {
  *       409:
  *         description: Vaga indisponível ou cliente possui outra solicitação ativa
  */
+// Normaliza e valida placas no padrão antigo (ABC1234) e Mercosul (ABC1D23).
+function normalizarPlaca(valor) {
+  const placa = typeof valor === 'string'
+    ? valor.toUpperCase().replace(/[\s-]/g, '')
+    : '';
+  return /^[A-Z]{3}[0-9][A-Z0-9][0-9]{2}$/.test(placa) ? placa : null;
+}
+
 app.post('/vagas/:id/reservas', async (req, res) => {
   const id = Number(req.params.id);
   if (!Number.isSafeInteger(id) || id < 1) {
     return res.status(400).json({ mensagem: 'ID inválido' });
   }
-  const placa = typeof req.body?.placa === 'string'
-    ? req.body.placa.toUpperCase().replace(/[\s-]/g, '')
-    : '';
-  if (!/^[A-Z]{3}[0-9][A-Z0-9][0-9]{2}$/.test(placa)) {
+  const placa = normalizarPlaca(req.body?.placa);
+  if (!placa) {
     return res.status(400).json({ mensagem: 'Informe uma placa válida (ex.: ABC1D23)' });
   }
 
@@ -312,6 +321,86 @@ app.post('/vagas/:id/reservas', async (req, res) => {
       return res.status(409).json({
         mensagem: 'Você já possui uma reserva ativa'
       });
+    }
+    throw erro;
+  } finally {
+    cliente.release();
+  }
+});
+
+/**
+ * @swagger
+ * /vagas/{id}/entrada:
+ *   post:
+ *     summary: Registra a entrada de um veículo no balcão (empresário ou admin)
+ *     description: >
+ *       Para clientes que chegam sem usar o app. A vaga fica ocupada na hora e
+ *       a contagem de tempo começa; a saída é registrada em /reservas/{id}/saida.
+ *     security:
+ *       - bearerAuth: []
+ *     tags: [Vagas]
+ *     parameters:
+ *       - in: path
+ *         name: id
+ *         required: true
+ *         schema: { type: integer }
+ *     requestBody:
+ *       required: true
+ *       content:
+ *         application/json:
+ *           schema:
+ *             type: object
+ *             required: [placa]
+ *             properties:
+ *               placa: { type: string, example: ABC1D23 }
+ *     responses:
+ *       201:
+ *         description: Entrada registrada
+ *       409:
+ *         description: Vaga não está livre
+ */
+app.post('/vagas/:id/entrada', requireParkingManager, requireVagaManager, async (req, res) => {
+  const id = Number(req.params.id);
+  if (!Number.isSafeInteger(id) || id < 1) {
+    return res.status(400).json({ mensagem: 'ID inválido' });
+  }
+  const placa = normalizarPlaca(req.body?.placa);
+  if (!placa) {
+    return res.status(400).json({ mensagem: 'Informe uma placa válida (ex.: ABC1D23)' });
+  }
+
+  const cliente = await pool.connect();
+  try {
+    await cliente.query('BEGIN');
+    const vaga = await cliente.query(
+      'SELECT status FROM vagas WHERE id = $1 FOR UPDATE',
+      [id]
+    );
+    if (vaga.rowCount === 0) {
+      await cliente.query('ROLLBACK');
+      return res.status(404).json({ mensagem: 'Vaga não encontrada' });
+    }
+    if (vaga.rows[0].status !== 'LIVRE') {
+      await cliente.query('ROLLBACK');
+      return res.status(409).json({ mensagem: 'Vaga não está livre' });
+    }
+    const resultado = await cliente.query(
+      `INSERT INTO reservas_veiculos
+        (estacionamento_id, vaga_id, numero_vaga, setor, usuario_uid, placa,
+         status, approved_at, decision_by, origem)
+       SELECT "estacionamentoId", id, numero, setor, $1, $2,
+         'APROVADA', NOW(), $1, 'BALCAO'
+       FROM vagas WHERE id = $3
+       RETURNING id, vaga_id, numero_vaga, setor, placa, status, approved_at, origem`,
+      [req.user.uid, placa, id]
+    );
+    await cliente.query(`UPDATE vagas SET status = 'OCUPADA' WHERE id = $1`, [id]);
+    await cliente.query('COMMIT');
+    res.status(201).json(resultado.rows[0]);
+  } catch (erro) {
+    await cliente.query('ROLLBACK');
+    if (erro.code === '23505') {
+      return res.status(409).json({ mensagem: 'Vaga não está livre' });
     }
     throw erro;
   } finally {
@@ -390,7 +479,7 @@ app.get(
     const estacionamentoId = Number(req.params.estacionamentoId);
     const resultado = await pool.query(
       `SELECT id, vaga_id AS "vagaId", numero_vaga AS "numero",
-         setor, placa, status, requested_at AS "solicitadaEm",
+         setor, placa, status, origem, requested_at AS "solicitadaEm",
          approved_at AS "entradaEm", finished_at AS "saidaEm",
          duration_seconds AS "duracaoSegundos"
        FROM reservas_veiculos
@@ -551,12 +640,21 @@ app.post('/vagas', requireParkingManager, requireVagaManager, async (req, res) =
     });
   }
 
-  const resultado = await pool.query(
-    `INSERT INTO vagas ("estacionamentoId", setor, numero, status)
-     VALUES ($1, $2, $3, $4)
-     RETURNING id, "estacionamentoId", setor, numero, status`,
-    [estacionamentoId, setor.trim(), numero.trim(), status]
-  );
+  let resultado;
+  try {
+    resultado = await pool.query(
+      `INSERT INTO vagas ("estacionamentoId", setor, numero, status)
+       VALUES ($1, $2, $3, $4)
+       RETURNING id, "estacionamentoId", setor, numero, status`,
+      [estacionamentoId, setor.trim(), numero.trim(), status]
+    );
+  } catch (erro) {
+    // Chave estrangeira: o estacionamento informado não existe.
+    if (erro.code === '23503') {
+      return res.status(404).json({ mensagem: 'Estacionamento não encontrado' });
+    }
+    throw erro;
+  }
   res.status(201).json(resultado.rows[0]);
 });
 
@@ -710,20 +808,32 @@ app.get('/vagas/estacionamento/:estacionamentoId', async (req, res) => {
   if (!Number.isSafeInteger(estacionamentoId) || estacionamentoId < 1) {
     return res.status(400).json({ mensagem: 'ID de estacionamento inválido' });
   }
+  // Quem gerencia o estacionamento vê a placa e o pedido ativo de cada vaga
+  // (para o mapa do empresário); os demais só veem livre/pendente/ocupada.
+  const gerencia = Boolean(req.user.admin) || (
+    req.user.entrepreneur &&
+    await usuarioAdministraEstacionamento(req.user.uid, estacionamentoId)
+  );
   const resultado = await pool.query(
     `SELECT vagas.id, vagas."estacionamentoId", vagas.setor,
-       vagas.numero, vagas.status,
-       COALESCE(reserva.usuario_uid = $2, false) AS "reservadaPorMim",
-       CASE WHEN reserva.usuario_uid = $2 THEN reserva.id END AS "reservaId"
+       vagas.numero, vagas.status, vagas.linha, vagas.coluna,
+       COALESCE(reserva.usuario_uid = $2 AND reserva.origem = 'APP', false) AS "reservadaPorMim",
+       CASE WHEN (reserva.usuario_uid = $2 AND reserva.origem = 'APP') OR $3 THEN reserva.id END AS "reservaId",
+       CASE WHEN $3 THEN reserva.placa END AS placa,
+       CASE WHEN $3 THEN reserva.status END AS "statusReserva",
+       CASE WHEN $3 THEN reserva.origem END AS origem,
+       CASE WHEN $3 THEN reserva.requested_at END AS "solicitadaEm",
+       CASE WHEN $3 THEN reserva.approved_at END AS "entradaEm"
      FROM vagas
      LEFT JOIN LATERAL (
-       SELECT id, usuario_uid FROM reservas_veiculos r
+       SELECT id, usuario_uid, placa, status, origem, requested_at, approved_at
+       FROM reservas_veiculos r
        WHERE r.vaga_id = vagas.id AND r.status IN ('PENDENTE', 'APROVADA')
        LIMIT 1
      ) reserva ON true
      WHERE vagas."estacionamentoId" = $1
-     ORDER BY vagas.setor, vagas.numero`,
-    [estacionamentoId, req.user.uid]
+     ORDER BY vagas.setor, vagas.linha NULLS LAST, vagas.coluna, vagas.numero`,
+    [estacionamentoId, req.user.uid, gerencia]
   );
   res.json(resultado.rows);
 });
@@ -891,6 +1001,10 @@ async function initDatabase() {
   await pool.query(
     'ALTER TABLE vagas ADD COLUMN IF NOT EXISTS "ocupadaPor" TEXT'
   );
+  // Posição da vaga no mapa do andar (nula para vagas cadastradas manualmente).
+  await pool.query('ALTER TABLE vagas ADD COLUMN IF NOT EXISTS linha INTEGER');
+  await pool.query('ALTER TABLE vagas ADD COLUMN IF NOT EXISTS coluna INTEGER');
+  await ensureUsersTable(pool);
   await pool.query(`
     CREATE UNIQUE INDEX IF NOT EXISTS vagas_ocupada_por_unica
     ON vagas ("ocupadaPor") WHERE "ocupadaPor" IS NOT NULL
@@ -934,26 +1048,52 @@ async function initDatabase() {
     CREATE UNIQUE INDEX IF NOT EXISTS reservas_veiculos_vaga_ativa
     ON reservas_veiculos (vaga_id) WHERE status IN ('PENDENTE', 'APROVADA')
   `);
+  // APP = pedido feito pelo cliente no app; BALCAO = entrada registrada pelo
+  // empresário para quem chegou sem o app.
+  await pool.query(`
+    ALTER TABLE reservas_veiculos
+    ADD COLUMN IF NOT EXISTS origem TEXT NOT NULL DEFAULT 'APP'
+      CHECK (origem IN ('APP', 'BALCAO'))
+  `);
+  // "Um pedido ativo por usuário" vale só para o app: o empresário registra
+  // vários carros no balcão. Recria o índice antigo, que não tinha o filtro.
+  await pool.query(`
+    DO $$
+    BEGIN
+      IF EXISTS (
+        SELECT 1 FROM pg_indexes
+        WHERE indexname = 'reservas_veiculos_usuario_ativo'
+          AND indexdef NOT LIKE '%origem%'
+      ) THEN
+        DROP INDEX reservas_veiculos_usuario_ativo;
+      END IF;
+    END
+    $$
+  `);
   await pool.query(`
     CREATE UNIQUE INDEX IF NOT EXISTS reservas_veiculos_usuario_ativo
-    ON reservas_veiculos (usuario_uid) WHERE status IN ('PENDENTE', 'APROVADA')
+    ON reservas_veiculos (usuario_uid)
+    WHERE status IN ('PENDENTE', 'APROVADA') AND origem = 'APP'
   `);
-  await pool.query(`
-    INSERT INTO vagas ("id", "estacionamentoId", setor, numero, status)
-    VALUES
-      (1, 1, 'Térreo', 'A01', 'LIVRE'),
-      (2, 1, 'Térreo', 'A02', 'OCUPADA'),
-      (3, 1, 'Subsolo', 'B01', 'LIVRE'),
-      (4, 2, 'Térreo', 'A01', 'OCUPADA'),
-      (5, 2, '1º Andar', 'C01', 'LIVRE')
-    ON CONFLICT (id) DO NOTHING
-  `);
-  await pool.query(`
-    SELECT setval(
-      pg_get_serial_sequence('vagas', 'id'),
-      COALESCE((SELECT MAX(id) FROM vagas), 1)
-    )
-  `);
+  // Vagas de exemplo: só no primeiro start de um banco novo.
+  await runSeedOnce(pool, 'vagas-demonstracao', async () => {
+    await pool.query(`
+      INSERT INTO vagas ("id", "estacionamentoId", setor, numero, status)
+      VALUES
+        (1, 1, 'Térreo', 'A01', 'LIVRE'),
+        (2, 1, 'Térreo', 'A02', 'OCUPADA'),
+        (3, 1, 'Subsolo', 'B01', 'LIVRE'),
+        (4, 2, 'Térreo', 'A01', 'OCUPADA'),
+        (5, 2, '1º Andar', 'C01', 'LIVRE')
+      ON CONFLICT (id) DO NOTHING
+    `);
+    await pool.query(`
+      SELECT setval(
+        pg_get_serial_sequence('vagas', 'id'),
+        COALESCE((SELECT MAX(id) FROM vagas), 1)
+      )
+    `);
+  });
 }
 
 async function start() {

@@ -88,6 +88,7 @@ function requireAdmin(req, res, next) {
   next();
 }
 
+// req.user.entrepreneur vem da tabela "usuarios" (ver perfis.js).
 function requireParkingManager(req, res, next) {
   if (!req.user?.admin && !req.user?.entrepreneur) {
     return res.status(403).json({
@@ -97,25 +98,19 @@ function requireParkingManager(req, res, next) {
   next();
 }
 
+// O perfil de empresário agora é gerenciado pelo admin na API (tabela
+// "usuarios"); apenas o administrador geral continua como claim do Firebase.
 async function setAdminClaim(uid, isAdmin) {
-  await setClaim(uid, 'admin', isAdmin);
-}
-
-async function setEntrepreneurClaim(uid, isEntrepreneur) {
-  await setClaim(uid, 'entrepreneur', isEntrepreneur);
-}
-
-async function setClaim(uid, claimName, enabled) {
   if (!firebaseAuth) {
     throw new Error('Firebase Auth não foi inicializado');
   }
   const user = await firebaseAuth.getUser(uid);
   const customClaims = { ...user.customClaims };
 
-  if (enabled) {
-    customClaims[claimName] = true;
+  if (isAdmin) {
+    customClaims.admin = true;
   } else {
-    delete customClaims[claimName];
+    delete customClaims.admin;
   }
 
   await firebaseAuth.setCustomUserClaims(uid, customClaims);
@@ -126,6 +121,5 @@ module.exports = {
   requireAuth,
   requireAdmin,
   requireParkingManager,
-  setAdminClaim,
-  setEntrepreneurClaim
+  setAdminClaim
 };
