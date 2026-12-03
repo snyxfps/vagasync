@@ -7,12 +7,20 @@ const {
 const { getAuth } = require('firebase-admin/auth');
 
 let firebaseAuth;
+// A checagem de revogação consulta a API do Firebase e exige credencial de
+// conta de serviço; sem ela, valida apenas assinatura, expiração e projeto.
+let checkRevoked = false;
 
 async function initializeFirebaseAuth() {
   const projectId = process.env.FIREBASE_PROJECT_ID;
   if (!projectId) {
     throw new Error('A variável FIREBASE_PROJECT_ID é obrigatória');
   }
+
+  checkRevoked = Boolean(
+    process.env.FIREBASE_SERVICE_ACCOUNT ||
+      process.env.GOOGLE_APPLICATION_CREDENTIALS
+  );
 
   const existingApp = getApps().find(app => app.name === 'vagasync');
   if (existingApp) {
@@ -52,7 +60,7 @@ async function requireAuth(req, res, next) {
   }
 
   try {
-    req.user = await firebaseAuth.verifyIdToken(match[1], true);
+    req.user = await firebaseAuth.verifyIdToken(match[1], checkRevoked);
     next();
   } catch (erro) {
     const invalidTokenCodes = new Set([
