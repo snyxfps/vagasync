@@ -58,9 +58,25 @@ describe('Consulta de vagas', () => {
       .set('Authorization', usuarios.outroCliente);
     const vaga = resposta.body.find(v => v.id === 1);
     assert.equal(vaga.status, 'PENDENTE');
-    assert.equal(vaga.placa, undefined);
+    assert.equal(vaga.placa, null);
     assert.equal(vaga.reservadaPorMim, false);
     assert.equal(vaga.reservaId, null);
+  });
+
+  test('o empresário responsável vê a placa e o pedido de cada vaga do mapa', async () => {
+    const pedido = await reservar(1);
+    const resposta = await api().get('/vagas/estacionamento/1')
+      .set('Authorization', usuarios.empresario);
+    const vaga = resposta.body.find(v => v.id === 1);
+    assert.equal(vaga.placa, 'ABC1D23');
+    assert.equal(vaga.reservaId, pedido.body.id);
+    assert.equal(vaga.statusReserva, 'PENDENTE');
+    assert.equal(vaga.origem, 'APP');
+
+    // Empresário de outro estacionamento não vê a placa.
+    const outro = await api().get('/vagas/estacionamento/1')
+      .set('Authorization', usuarios.outroEmpresario);
+    assert.equal(outro.body.find(v => v.id === 1).placa, null);
   });
 
   test('resumo e resumo por setor contam livres, ocupadas e pendentes', async () => {
@@ -122,18 +138,11 @@ describe('POST /vagas', () => {
     assert.equal(resposta.status, 400);
   });
 
-  // BUG CONHECIDO: hoje a API responde 500, porque a violação da chave
-  // estrangeira (código 23503) não é tratada em POST /vagas. Remova o "todo"
-  // quando corrigir.
-  test('admin em estacionamento inexistente recebe erro do cliente, não 500', {
-    todo: 'bug conhecido: POST /vagas retorna 500 para estacionamento inexistente'
-  }, async () => {
+  test('admin em estacionamento inexistente recebe 404, não 500', async () => {
     const resposta = await api().post('/vagas')
       .set('Authorization', usuarios.admin).send(vaga(999));
-    assert.ok(
-      resposta.status >= 400 && resposta.status < 500,
-      `esperado 4xx, recebido ${resposta.status}`
-    );
+    assert.equal(resposta.status, 404);
+    assert.equal(resposta.body.mensagem, 'Estacionamento não encontrado');
   });
 });
 

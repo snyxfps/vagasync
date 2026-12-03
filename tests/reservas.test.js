@@ -207,6 +207,76 @@ describe('Regras do pedido', () => {
   });
 });
 
+describe('Entrada pelo balcão (empresário registra a placa)', () => {
+  function entrada(vagaId, usuario = usuarios.empresario, placa = 'XYZ9K88') {
+    return api().post(`/vagas/${vagaId}/entrada`)
+      .set('Authorization', usuario)
+      .send({ placa });
+  }
+
+  test('empresário registra a entrada e a vaga fica ocupada na hora', async () => {
+    const resposta = await entrada(1, usuarios.empresario, 'xyz-9k88');
+    assert.equal(resposta.status, 201);
+    assert.equal(resposta.body.status, 'APROVADA');
+    assert.equal(resposta.body.origem, 'BALCAO');
+    assert.equal(resposta.body.placa, 'XYZ9K88');
+    assert.ok(resposta.body.approved_at);
+    assert.equal(await statusDaVaga(ambiente.db, 1), 'OCUPADA');
+
+    const saida = await decidir(resposta.body.id, 'saida');
+    assert.equal(saida.status, 200);
+    assert.equal(await statusDaVaga(ambiente.db, 1), 'LIVRE');
+  });
+
+  test('carro do balcão não aparece como "sua vaga" para quem registrou', async () => {
+    await entrada(1);
+    const vaga = await api().get('/vagas/1').set('Authorization', usuarios.empresario);
+    assert.equal(vaga.body.status, 'OCUPADA');
+    assert.equal(vaga.body.reservadaPorMim, false);
+  });
+
+  test('empresário registra vários carros do balcão ao mesmo tempo', async () => {
+    const primeira = await entrada(1, usuarios.empresario, 'AAA1A11');
+    const segunda = await entrada(3, usuarios.empresario, 'BBB2B22');
+    assert.equal(primeira.status, 201);
+    assert.equal(segunda.status, 201);
+  });
+
+  test('não registra entrada em vaga ocupada ou pendente (409)', async () => {
+    assert.equal((await entrada(2)).status, 409);
+    await solicitar(1);
+    assert.equal((await entrada(1)).status, 409);
+  });
+
+  test('placa inválida retorna 400', async () => {
+    const resposta = await entrada(1, usuarios.empresario, '123');
+    assert.equal(resposta.status, 400);
+    assert.equal(await statusDaVaga(ambiente.db, 1), 'LIVRE');
+  });
+
+  test('cliente não registra entrada (403)', async () => {
+    assert.equal((await entrada(1, usuarios.cliente)).status, 403);
+  });
+
+  test('empresário não registra entrada em estacionamento de outro (403)', async () => {
+    assert.equal((await entrada(4)).status, 403);
+  });
+
+  test('admin registra em qualquer estacionamento e recebe 404 para vaga inexistente', async () => {
+    assert.equal((await entrada(4, usuarios.admin)).status, 201);
+    assert.equal((await entrada(999, usuarios.admin)).status, 404);
+  });
+
+  test('entrada do balcão aparece no controle de veículos', async () => {
+    await entrada(1);
+    const lista = await api().get('/vagas/estacionamento/1/reservas')
+      .set('Authorization', usuarios.empresario);
+    assert.equal(lista.body[0].placa, 'XYZ9K88');
+    assert.equal(lista.body[0].origem, 'BALCAO');
+    assert.equal(lista.body[0].status, 'APROVADA');
+  });
+});
+
 describe('Pedidos simultâneos', () => {
   test('mesmo usuário pedindo várias vagas ao mesmo tempo: só um pedido passa', async () => {
     const respostas = await Promise.all([1, 3, 4, 1, 3].map(id => solicitar(id)));

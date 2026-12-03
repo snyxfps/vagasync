@@ -48,7 +48,7 @@ stubModule('firebase-admin/auth', {
       if (prefixo !== 'teste' || !uid) {
         throw firebaseError('auth/argument-error');
       }
-      const claims = { uid };
+      const claims = { uid, email: `${uid}@teste.com` };
       for (const perfil of perfis.split(',').filter(Boolean)) {
         claims[perfil] = true;
       }
@@ -65,12 +65,13 @@ rateLimit.limitByIp = passar;
 rateLimit.limitByUser = passar;
 rateLimit.limitWrites = passar;
 
-// Usuários usados nos testes.
+// Usuários usados nos testes. O perfil de empresário vem do banco
+// (tabela "usuarios", preenchida em resetarBanco); só o admin vem do token.
 const usuarios = {
   cliente: 'Bearer teste:cliente-1',
   outroCliente: 'Bearer teste:cliente-2',
-  empresario: 'Bearer teste:empresario-1:entrepreneur', // dono do estacionamento 1
-  outroEmpresario: 'Bearer teste:empresario-2:entrepreneur', // dono do 2
+  empresario: 'Bearer teste:empresario-1', // dono do estacionamento 1
+  outroEmpresario: 'Bearer teste:empresario-2', // dono do 2
   admin: 'Bearer teste:admin-1:admin'
 };
 
@@ -137,12 +138,20 @@ async function iniciarServicos() {
 }
 
 // Estado conhecido antes de cada teste:
+//   usuários: empresario-1 e empresario-2 (EMPRESARIO), cliente-1 (CLIENTE)
 //   estacionamento 1 (empresario-1): vagas 1 A01 LIVRE, 2 A02 OCUPADA, 3 B01 LIVRE
 //   estacionamento 2 (empresario-2): vaga 4 A01 LIVRE
 async function resetarBanco(db) {
   await db.query(`
-    TRUNCATE reservas_veiculos, vagas, andares_estacionamento, estacionamentos
+    TRUNCATE reservas_veiculos, vagas, andares_estacionamento, estacionamentos,
+      usuarios
     RESTART IDENTITY CASCADE
+  `);
+  await db.query(`
+    INSERT INTO usuarios (uid, email, perfil) VALUES
+      ('empresario-1', 'empresario-1@teste.com', 'EMPRESARIO'),
+      ('empresario-2', 'empresario-2@teste.com', 'EMPRESARIO'),
+      ('cliente-1', 'cliente-1@teste.com', 'CLIENTE')
   `);
   await db.query(`
     INSERT INTO estacionamentos (nome, endereco, cidade, "ownerUid") VALUES
