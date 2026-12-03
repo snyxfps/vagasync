@@ -41,7 +41,7 @@ docker compose exec estacionamentos node services/shared/set-admin.js UID_DO_USU
 
 Esse comando usa a conta de serviço do backend; nunca o exponha como rota pública. Depois de alterar o perfil de administrador, o usuário deve sair e entrar novamente. Usuários que tinham a claim antiga `entrepreneur` entram como `EMPRESARIO` no primeiro acesso.
 
-### Cadastro de estacionamentos e veículos
+### Cadastro de estacionamentos e controle de ocupação
 
 O administrador cadastra o estacionamento informando, para cada andar, **quantas vagas cabem na vertical** (fileiras, até 26) e **na horizontal** (colunas, até 40). O sistema desenha uma grade com essas dimensões, e o administrador clica nos quadrados onde **não existe vaga** para apagá-los (é possível segurar e arrastar). Apenas os quadrados que ficam marcados viram vagas, então o número de vagas é o real, e não uma estimativa. Cada vaga recebe uma etiqueta pela posição: fileira (A, B, C…) mais coluna (1, 2, 3…), por exemplo **C2** = 3ª fileira, 2ª coluna. No mesmo formulário o administrador pode escolher o empresário responsável, ou fazer isso depois ao editar o estacionamento.
 
@@ -85,7 +85,7 @@ Os serviços criam suas tabelas e dados de demonstração na primeira inicializa
 
 ## Testes de integração
 
-Os testes sobem os dois serviços de verdade (Express + PostgreSQL) e fazem requisições HTTP contra eles com `supertest`, usando o runner nativo do Node (`node:test`). Eles cobrem autenticação (401), permissões por perfil (403), o gerenciamento de usuários e responsáveis, o cadastro pelo mapa de vagas, o CRUD de estacionamentos e vagas, o fluxo pedido → aprovação → saída, as regras da reserva, pedidos simultâneos e a comunicação entre os microsserviços.
+Os testes sobem os dois serviços de verdade (Express + PostgreSQL) e fazem requisições HTTP contra eles com `supertest`, usando o runner nativo do Node (`node:test`). Eles cobrem autenticação (401), permissões por perfil (403), o gerenciamento de usuários e responsáveis, o cadastro pelo mapa de vagas, a edição do mapa pelo proprietário, o CRUD de estacionamentos e vagas, o fluxo ocupar → liberar com o histórico de permanência, operadores e indicadores, acessos simultâneos à mesma vaga e a comunicação entre os microsserviços.
 
 Requisitos: Node.js 22+ e o PostgreSQL do Compose em execução. Não é necessário configurar o Firebase.
 
@@ -99,7 +99,7 @@ npm test
 - O login do Firebase é simulado: um token no formato `teste:<uid>:<perfis>` (por exemplo, `teste:empresario-1:entrepreneur`) é aceito como usuário autenticado. A simulação existe apenas nos testes.
 - Os limites de requisição ficam desligados nas rotas durante os testes e são verificados à parte.
 - Se o `.env` definir outro `POSTGRES_PASSWORD`, exporte a mesma variável antes de rodar `npm test`.
-- Testes marcados como `TODO` documentam bugs conhecidos: eles rodam e aparecem no relatório, mas não reprovam a suíte.
+- Todos os testes são executados: não há testes pulados nem marcados como `TODO`.
 
 ## APIs
 
@@ -161,16 +161,16 @@ Exemplo de body para criar (grade 2 × 3 com a posição A3 apagada = 5 vagas: A
 |---|---|---|
 | GET | `/vagas` | Lista todas as vagas (admin) |
 | GET | `/vagas/{id}` | Consulta uma vaga (quem opera o estacionamento) |
-| GET | `/vagas/estacionamento/{estacionamentoId}` | Mapa: vagas com posição, status e o veículo de cada vaga ocupada (quem opera) |
+| GET | `/vagas/estacionamento/{estacionamentoId}` | Mapa: vagas com posição, status e, se ocupada, desde quando e quem registrou (quem opera) |
 | POST | `/vagas/{id}/entrada` | Marca a vaga como ocupada e inicia a contagem (operador, proprietário ou admin) |
 | POST | `/reservas/{id}/saida` | Libera a vaga e grava a permanência (operador, proprietário ou admin) |
 | GET | `/vagas/estacionamento/{estacionamentoId}/reservas` | Histórico de movimentações (proprietário ou admin) |
 | GET | `/vagas/estacionamento/{estacionamentoId}/resumo` | Resumo de disponibilidade (quem opera) |
 | GET | `/vagas/estacionamento/{estacionamentoId}/resumo-setores` | Resumo agrupado por setor (quem opera) |
 | POST | `/vagas` | Cadastra uma vaga manualmente (proprietário ou admin) |
-| PUT | `/vagas/{id}` | Atualiza uma vaga sem veículo (proprietário ou admin) |
-| PUT | `/vagas/{id}/status` | Libera ou ocupa manualmente uma vaga sem veículo registrado (proprietário ou admin) |
-| DELETE | `/vagas/{id}` | Remove vaga sem histórico de veículos (proprietário ou admin) |
+| PUT | `/vagas/{id}` | Atualiza uma vaga livre (proprietário ou admin) |
+| PUT | `/vagas/{id}/status` | Libera ou ocupa manualmente uma vaga sem ocupação registrada (proprietário ou admin) |
+| DELETE | `/vagas/{id}` | Remove vaga sem histórico de ocupação (proprietário ou admin) |
 
 Exemplo de body para criar ou atualizar:
 
@@ -183,7 +183,7 @@ Exemplo de body para criar ou atualizar:
 }
 ```
 
-As vagas ficam `LIVRE` ou `OCUPADA`. Cada movimentação é um registro em `reservas_veiculos`: fica `APROVADA` enquanto o veículo está no pátio e `FINALIZADA` depois da saída. A contagem começa em `approved_at` e termina em `finished_at`, e a duração em segundos fica no histórico. A identidade e a autorização vêm do token Firebase validado, nunca de um UID enviado no body. A rota de disponibilidade encaminha o JWT do usuário ao serviço de vagas.
+As vagas ficam `LIVRE` ou `OCUPADA`. Cada movimentação é um registro em `reservas_veiculos` (a tabela e as rotas `/reservas` mantêm o nome do modelo anterior, para não quebrar bancos existentes): fica `APROVADA` enquanto a vaga está ocupada e `FINALIZADA` depois que ela é liberada. A contagem começa em `approved_at` e termina em `finished_at`, e a duração em segundos fica no histórico. A identidade e a autorização vêm do token Firebase validado, nunca de um UID enviado no body. A rota de disponibilidade encaminha o JWT do usuário ao serviço de vagas.
 
 ## Arquitetura e persistência
 
