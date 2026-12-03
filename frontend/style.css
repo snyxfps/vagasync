@@ -1375,3 +1375,71 @@ button.secundario:hover {
     transition-duration: 0.01ms !important;
   }
 }
+
+/* ---- Perfis: operador e painel do proprietário ---- */
+.selo-perfil-operador {
+  padding: 4px 9px;
+  border-radius: 999px;
+  background: #e3effd;
+  color: #2358b8;
+  font-size: 11px;
+  font-weight: 700;
+  white-space: nowrap;
+}
+
+.indicadores {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 8px;
+  margin-bottom: 14px;
+}
+
+.indicador {
+  display: grid;
+  gap: 2px;
+  padding: 10px 12px;
+  border: 1px solid #e3ece8;
+  border-radius: 10px;
+  background: #fbfdfc;
+}
+
+.indicador-rotulo {
+  color: #74867e;
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 0.3px;
+  text-transform: uppercase;
+}
+
+.indicador-valor {
+  color: #18362e;
+  font-family: 'Manrope', sans-serif;
+  font-size: 20px;
+}
+
+.indicador-detalhe {
+  color: #8a9a93;
+  font-size: 11px;
+}
+
+.cabecalho-secao {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  margin-top: 6px;
+}
+
+.controle-empresario h4 {
+  margin: 14px 0 8px;
+}
+
+.cabecalho-secao h4 {
+  margin: 0;
+}
+
+@media (max-width: 520px) {
+  .indicadores {
+    grid-template-columns: 1fr;
+  }
+}

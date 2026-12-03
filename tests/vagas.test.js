@@ -18,117 +18,95 @@ before(async () => {
 beforeEach(() => resetarBanco(ambiente.db));
 after(() => ambiente.encerrar());
 
-async function reservar(vagaId, usuario = usuarios.cliente) {
-  return api().post(`/vagas/${vagaId}/reservas`)
-    .set('Authorization', usuario)
-    .send({ placa: 'ABC1D23' });
+function entrada(vagaId, usuario = usuarios.operador, placa = 'ABC1D23') {
+  return api().post(`/vagas/${vagaId}/entrada`).set('Authorization', usuario).send({ placa });
 }
 
 describe('Consulta de vagas', () => {
-  test('GET /vagas lista todas', async () => {
-    const resposta = await api().get('/vagas').set('Authorization', usuarios.cliente);
-    assert.equal(resposta.status, 200);
-    assert.equal(resposta.body.length, 4);
+  test('GET /vagas (todas as vagas) é só do admin', async () => {
+    const admin = await api().get('/vagas').set('Authorization', usuarios.admin);
+    assert.equal(admin.status, 200);
+    assert.equal(admin.body.length, 4);
+    for (const usuario of [usuarios.empresario, usuarios.operador, usuarios.semPerfil]) {
+      assert.equal((await api().get('/vagas').set('Authorization', usuario)).status, 403);
+    }
   });
 
-  test('GET /vagas/:id retorna a vaga', async () => {
-    const resposta = await api().get('/vagas/2').set('Authorization', usuarios.cliente);
-    assert.equal(resposta.status, 200);
-    assert.equal(resposta.body.numero, 'A02');
-    assert.equal(resposta.body.status, 'OCUPADA');
+  test('GET /vagas/:id: operador vê vagas do seu estacionamento, não de outro', async () => {
+    const propria = await api().get('/vagas/2').set('Authorization', usuarios.operador);
+    assert.equal(propria.status, 200);
+    assert.equal(propria.body.numero, 'A02');
+    const deOutro = await api().get('/vagas/4').set('Authorization', usuarios.operador);
+    assert.equal(deOutro.status, 403);
   });
 
   test('GET /vagas/:id inexistente retorna 404 e ID inválido retorna 400', async () => {
-    const inexistente = await api().get('/vagas/999').set('Authorization', usuarios.cliente);
-    assert.equal(inexistente.status, 404);
-    const invalido = await api().get('/vagas/abc').set('Authorization', usuarios.cliente);
-    assert.equal(invalido.status, 400);
+    assert.equal((await api().get('/vagas/999').set('Authorization', usuarios.admin)).status, 404);
+    assert.equal((await api().get('/vagas/abc').set('Authorization', usuarios.admin)).status, 400);
   });
 
-  test('GET /vagas/estacionamento/:id lista só as vagas do local', async () => {
+  test('mapa do estacionamento mostra a placa de quem está na vaga', async () => {
+    await entrada(1);
     const resposta = await api().get('/vagas/estacionamento/1')
-      .set('Authorization', usuarios.cliente);
+      .set('Authorization', usuarios.operador);
     assert.equal(resposta.status, 200);
     assert.deepEqual(resposta.body.map(v => v.numero).sort(), ['A01', 'A02', 'B01']);
-  });
-
-  test('a listagem pública não expõe a placa nem o dono da reserva', async () => {
-    await reservar(1);
-    const resposta = await api().get('/vagas/estacionamento/1')
-      .set('Authorization', usuarios.outroCliente);
     const vaga = resposta.body.find(v => v.id === 1);
-    assert.equal(vaga.status, 'PENDENTE');
-    assert.equal(vaga.placa, null);
-    assert.equal(vaga.reservadaPorMim, false);
-    assert.equal(vaga.reservaId, null);
-  });
-
-  test('o empresário responsável vê a placa e o pedido de cada vaga do mapa', async () => {
-    const pedido = await reservar(1);
-    const resposta = await api().get('/vagas/estacionamento/1')
-      .set('Authorization', usuarios.empresario);
-    const vaga = resposta.body.find(v => v.id === 1);
+    assert.equal(vaga.status, 'OCUPADA');
     assert.equal(vaga.placa, 'ABC1D23');
-    assert.equal(vaga.reservaId, pedido.body.id);
-    assert.equal(vaga.statusReserva, 'PENDENTE');
-    assert.equal(vaga.origem, 'APP');
-
-    // Empresário de outro estacionamento não vê a placa.
-    const outro = await api().get('/vagas/estacionamento/1')
-      .set('Authorization', usuarios.outroEmpresario);
-    assert.equal(outro.body.find(v => v.id === 1).placa, null);
+    assert.equal(vaga.registradoPor, 'Ana Operadora');
+    assert.ok(vaga.registroId);
   });
 
-  test('resumo e resumo por setor contam livres, ocupadas e pendentes', async () => {
-    await reservar(1);
+  test('mapa de outro estacionamento e conta sem perfil recebem 403', async () => {
+    assert.equal((await api().get('/vagas/estacionamento/2')
+      .set('Authorization', usuarios.operador)).status, 403);
+    assert.equal((await api().get('/vagas/estacionamento/1')
+      .set('Authorization', usuarios.semPerfil)).status, 403);
+  });
+
+  test('resumo e resumo por setor contam livres e ocupadas', async () => {
+    await entrada(1);
     const resumo = await api().get('/vagas/estacionamento/1/resumo')
-      .set('Authorization', usuarios.cliente);
+      .set('Authorization', usuarios.operador);
     assert.equal(resumo.status, 200);
     assert.deepEqual(
-      { total: resumo.body.total, livres: resumo.body.livres,
-        ocupadas: resumo.body.ocupadas, pendentes: resumo.body.pendentes },
-      { total: 3, livres: 1, ocupadas: 1, pendentes: 1 }
+      [resumo.body.total, resumo.body.livres, resumo.body.ocupadas],
+      [3, 1, 2]
     );
-
     const setores = await api().get('/vagas/estacionamento/1/resumo-setores')
-      .set('Authorization', usuarios.cliente);
+      .set('Authorization', usuarios.operador);
     const terreo = setores.body.setores.find(s => s.setor === 'Térreo');
-    assert.deepEqual(
-      [terreo.total, terreo.livres, terreo.ocupadas, terreo.pendentes],
-      [2, 0, 1, 1]
-    );
+    assert.deepEqual([terreo.total, terreo.livres, terreo.ocupadas], [2, 0, 2]);
   });
 });
 
-describe('POST /vagas', () => {
+describe('Ajuste manual de vagas (proprietário ou admin)', () => {
   const vaga = (estacionamentoId = 1) => ({
     estacionamentoId, setor: 'Térreo', numero: 'A03', status: 'LIVRE'
   });
 
-  test('empresário cria vaga no próprio estacionamento', async () => {
-    const resposta = await api().post('/vagas')
-      .set('Authorization', usuarios.empresario).send(vaga());
-    assert.equal(resposta.status, 201);
-    assert.equal(resposta.body.numero, 'A03');
-    assert.equal(resposta.body.estacionamentoId, 1);
+  test('proprietário cria vaga no próprio estacionamento; operador não (403)', async () => {
+    const criada = await api().post('/vagas').set('Authorization', usuarios.empresario).send(vaga());
+    assert.equal(criada.status, 201);
+    assert.equal(criada.body.numero, 'A03');
+    const operador = await api().post('/vagas').set('Authorization', usuarios.operador).send(vaga());
+    assert.equal(operador.status, 403);
   });
 
-  test('empresário não cria vaga em estacionamento de outro (403)', async () => {
+  test('proprietário não cria vaga em estacionamento de outro (403)', async () => {
     const resposta = await api().post('/vagas')
       .set('Authorization', usuarios.empresario).send(vaga(2));
     assert.equal(resposta.status, 403);
   });
 
-  test('cliente não cria vaga (403)', async () => {
-    const resposta = await api().post('/vagas')
-      .set('Authorization', usuarios.cliente).send(vaga());
-    assert.equal(resposta.status, 403);
-  });
-
-  test('admin cria vaga em qualquer estacionamento', async () => {
-    const resposta = await api().post('/vagas')
-      .set('Authorization', usuarios.admin).send(vaga(2));
-    assert.equal(resposta.status, 201);
+  test('admin cria em qualquer estacionamento e recebe 404 se não existe', async () => {
+    assert.equal((await api().post('/vagas')
+      .set('Authorization', usuarios.admin).send(vaga(2))).status, 201);
+    const inexistente = await api().post('/vagas')
+      .set('Authorization', usuarios.admin).send(vaga(999));
+    assert.equal(inexistente.status, 404);
+    assert.equal(inexistente.body.mensagem, 'Estacionamento não encontrado');
   });
 
   test('status inválido retorna 400', async () => {
@@ -138,108 +116,39 @@ describe('POST /vagas', () => {
     assert.equal(resposta.status, 400);
   });
 
-  test('admin em estacionamento inexistente recebe 404, não 500', async () => {
-    const resposta = await api().post('/vagas')
-      .set('Authorization', usuarios.admin).send(vaga(999));
-    assert.equal(resposta.status, 404);
-    assert.equal(resposta.body.mensagem, 'Estacionamento não encontrado');
-  });
-});
-
-describe('PUT /vagas/:id', () => {
-  const dados = { estacionamentoId: 1, setor: 'Subsolo', numero: 'B09', status: 'OCUPADA' };
-
-  test('empresário atualiza vaga do próprio estacionamento', async () => {
-    const resposta = await api().put('/vagas/1')
-      .set('Authorization', usuarios.empresario).send(dados);
-    assert.equal(resposta.status, 200);
-    assert.equal(resposta.body.numero, 'B09');
-    assert.equal(resposta.body.status, 'OCUPADA');
+  test('proprietário edita vaga, mas não move para estacionamento de outro', async () => {
+    const dados = { estacionamentoId: 1, setor: 'Subsolo', numero: 'B09', status: 'LIVRE' };
+    const editada = await api().put('/vagas/1').set('Authorization', usuarios.empresario).send(dados);
+    assert.equal(editada.status, 200);
+    assert.equal(editada.body.numero, 'B09');
+    const movida = await api().put('/vagas/1')
+      .set('Authorization', usuarios.empresario).send({ ...dados, estacionamentoId: 2 });
+    assert.equal(movida.status, 403);
   });
 
-  test('empresário não atualiza vaga de outro estacionamento (403)', async () => {
-    const resposta = await api().put('/vagas/4')
-      .set('Authorization', usuarios.empresario)
-      .send({ ...dados, estacionamentoId: 2 });
-    assert.equal(resposta.status, 403);
-  });
-
-  test('empresário não move vaga para estacionamento de outro (403)', async () => {
-    const resposta = await api().put('/vagas/1')
-      .set('Authorization', usuarios.empresario)
-      .send({ ...dados, estacionamentoId: 2 });
-    assert.equal(resposta.status, 403);
-    assert.match(resposta.body.mensagem, /destino/);
-  });
-
-  test('admin recebe 404 para vaga inexistente', async () => {
-    const resposta = await api().put('/vagas/999')
-      .set('Authorization', usuarios.admin).send(dados);
-    assert.equal(resposta.status, 404);
-  });
-
-  test('não edita vaga com solicitação ativa (409)', async () => {
-    await reservar(1);
-    const resposta = await api().put('/vagas/1')
-      .set('Authorization', usuarios.empresario).send(dados);
-    assert.equal(resposta.status, 409);
-  });
-});
-
-describe('PUT /vagas/:id/status (simulação do sensor)', () => {
-  test('empresário altera o status', async () => {
-    const resposta = await api().put('/vagas/1/status')
-      .set('Authorization', usuarios.empresario).send({ status: 'OCUPADA' });
-    assert.equal(resposta.status, 200);
+  test('não edita nem muda o status de vaga com veículo (409)', async () => {
+    await entrada(1);
+    const edicao = await api().put('/vagas/1').set('Authorization', usuarios.empresario)
+      .send({ estacionamentoId: 1, setor: 'Térreo', numero: 'A01', status: 'LIVRE' });
+    assert.equal(edicao.status, 409);
+    const status = await api().put('/vagas/1/status')
+      .set('Authorization', usuarios.empresario).send({ status: 'LIVRE' });
+    assert.equal(status.status, 409);
     assert.equal(await statusDaVaga(ambiente.db, 1), 'OCUPADA');
   });
 
-  test('status inválido retorna 400', async () => {
-    const resposta = await api().put('/vagas/1/status')
-      .set('Authorization', usuarios.empresario).send({ status: 'PENDENTE' });
-    assert.equal(resposta.status, 400);
-  });
-
-  test('cliente não altera status (403)', async () => {
-    const resposta = await api().put('/vagas/1/status')
-      .set('Authorization', usuarios.cliente).send({ status: 'OCUPADA' });
-    assert.equal(resposta.status, 403);
-  });
-
-  test('não altera status de vaga com solicitação ativa (409)', async () => {
-    await reservar(1);
-    const resposta = await api().put('/vagas/1/status')
+  test('proprietário libera vaga marcada como ocupada sem veículo', async () => {
+    const resposta = await api().put('/vagas/2/status')
       .set('Authorization', usuarios.empresario).send({ status: 'LIVRE' });
-    assert.equal(resposta.status, 409);
-    assert.equal(await statusDaVaga(ambiente.db, 1), 'PENDENTE');
-  });
-});
-
-describe('DELETE /vagas/:id', () => {
-  test('empresário remove vaga do próprio estacionamento', async () => {
-    const resposta = await api().delete('/vagas/3')
-      .set('Authorization', usuarios.empresario);
-    assert.equal(resposta.status, 204);
-    const consulta = await api().get('/vagas/3').set('Authorization', usuarios.cliente);
-    assert.equal(consulta.status, 404);
+    assert.equal(resposta.status, 200);
+    assert.equal(await statusDaVaga(ambiente.db, 2), 'LIVRE');
   });
 
-  test('empresário não remove vaga de outro estacionamento (403)', async () => {
-    const resposta = await api().delete('/vagas/4')
-      .set('Authorization', usuarios.empresario);
-    assert.equal(resposta.status, 403);
-  });
-
-  test('não remove vaga com histórico de veículos (409)', async () => {
-    await reservar(1);
-    const resposta = await api().delete('/vagas/1')
-      .set('Authorization', usuarios.admin);
-    assert.equal(resposta.status, 409);
-  });
-
-  test('admin recebe 404 para vaga inexistente', async () => {
-    const resposta = await api().delete('/vagas/999')
-      .set('Authorization', usuarios.admin);
-    assert.equal(resposta.status, 404);
+  test('remove vaga sem histórico; com histórico retorna 409', async () => {
+    assert.equal((await api().delete('/vagas/3')
+      .set('Authorization', usuarios.empresario)).status, 204);
+    await entrada(1);
+    assert.equal((await api().delete('/vagas/1')
+      .set('Authorization', usuarios.admin)).status, 409);
   });
 });

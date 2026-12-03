@@ -8,15 +8,16 @@ const {
   initializeFirebaseAuth,
   requireAuth,
   requireAdmin,
-  requireParkingManager
+  requireParkingManager,
+  verificarToken
 } = require('../shared/auth');
 const { buildFloorLayout } = require('../shared/capacity');
 const { runSeedOnce } = require('../shared/seeds');
 const {
-  PERFIS,
   ensureUsersTable,
   createProfileLoader
 } = require('../shared/perfis');
+const { exigirPapel, GESTAO, OPERACAO } = require('../shared/acesso');
 const {
   limitByIp,
   limitByUser,
@@ -100,23 +101,42 @@ async function requireParkingOwnership(req, res, next) {
  *       200:
  *         description: Lista de estacionamentos retornada com sucesso
  */
-// O responsável (empresário) só é exposto para o administrador.
-const CAMPOS_ESTACIONAMENTO = `
-  e.id, e.nome, e.endereco, e.cidade,
-  ($1::boolean OR e."ownerUid" = $2) AS administravel,
-  CASE WHEN $1::boolean THEN e."ownerUid" END AS "responsavelUid",
-  CASE WHEN $1::boolean THEN u.email END AS "responsavelEmail"`;
+// Cada usuário vê só os estacionamentos em que tem papel: o admin vê todos,
+// o proprietário os seus e o operador aqueles em que foi vinculado.
+// O responsável (proprietário) só é exposto para o administrador.
+const CONSULTA_ESTACIONAMENTOS = `
+  SELECT * FROM (
+    SELECT e.id, e.nome, e.endereco, e.cidade,
+      CASE
+        WHEN $1::boolean THEN 'ADMIN'
+        WHEN e."ownerUid" = $2 AND $3 = 'EMPRESARIO' THEN 'PROPRIETARIO'
+        WHEN $3 = 'OPERADOR' AND EXISTS (
+          SELECT 1 FROM operadores_estacionamento o
+          WHERE o.estacionamento_id = e.id AND o.uid = $2
+        ) THEN 'OPERADOR'
+      END AS papel,
+      CASE WHEN $1::boolean THEN e."ownerUid" END AS "responsavelUid",
+      CASE WHEN $1::boolean THEN u.email END AS "responsavelEmail"
+    FROM estacionamentos e
+    LEFT JOIN usuarios u ON u.uid = e."ownerUid"
+  ) visiveis
+  WHERE papel IS NOT NULL`;
+
+function comAdministravel(linha) {
+  return { ...linha, administravel: linha.papel === 'ADMIN' || linha.papel === 'PROPRIETARIO' };
+}
 
 app.get('/estacionamentos', async (req, res) => {
   const resultado = await pool.query(
-    `SELECT ${CAMPOS_ESTACIONAMENTO}
-     FROM estacionamentos e
-     LEFT JOIN usuarios u ON u.uid = e."ownerUid"
-     ORDER BY e.id`,
-    [Boolean(req.user.admin), req.user.uid]
+    `${CONSULTA_ESTACIONAMENTOS} ORDER BY id`,
+    [Boolean(req.user.admin), req.user.uid, req.user.perfil]
   );
-  res.json(resultado.rows);
+  res.json(resultado.rows.map(comAdministravel));
 });
+
+const porIdDaRota = req => Number(req.params.id);
+const exigirOperacao = exigirPapel(pool, porIdDaRota, OPERACAO);
+const exigirGestao = exigirPapel(pool, porIdDaRota, GESTAO);
 
 /**
  * @swagger
@@ -139,31 +159,21 @@ app.get('/estacionamentos', async (req, res) => {
  *       404:
  *         description: Estacionamento não encontrado
  */
-app.get('/estacionamentos/:id', async (req, res) => {
-  const id = Number(req.params.id);
-  if (!Number.isSafeInteger(id) || id < 1) {
-    return res.status(400).json({ mensagem: 'ID inválido' });
-  }
+app.get('/estacionamentos/:id', exigirOperacao, async (req, res) => {
   const resultado = await pool.query(
-    `SELECT ${CAMPOS_ESTACIONAMENTO}
-     FROM estacionamentos e
-     LEFT JOIN usuarios u ON u.uid = e."ownerUid"
-     WHERE e.id = $3`,
-    [Boolean(req.user.admin), req.user.uid, id]
+    `${CONSULTA_ESTACIONAMENTOS} AND id = $4`,
+    [Boolean(req.user.admin), req.user.uid, req.user.perfil, req.estacionamentoId]
   );
 
   if (resultado.rowCount === 0) {
     return res.status(404).json({ mensagem: 'Estacionamento não encontrado' });
   }
 
-  res.json(resultado.rows[0]);
+  res.json(comAdministravel(resultado.rows[0]));
 });
 
-app.get('/estacionamentos/:id/andares', async (req, res) => {
-  const id = Number(req.params.id);
-  if (!Number.isSafeInteger(id) || id < 1) {
-    return res.status(400).json({ mensagem: 'ID inválido' });
-  }
+app.get('/estacionamentos/:id/andares', exigirOperacao, async (req, res) => {
+  const id = req.estacionamentoId;
   const resultado = await pool.query(
     `SELECT id, nome, linhas, colunas, capacidade
      FROM andares_estacionamento
@@ -534,16 +544,21 @@ app.get('/usuarios/me', (req, res) => {
  */
 app.get('/usuarios', requireAdmin, async (req, res) => {
   const resultado = await pool.query(
-    `SELECT u.uid, u.email, u.perfil, u.admin, u.criado_em AS "criadoEm",
-       COALESCE(
-         json_agg(json_build_object('id', e.id, 'nome', e.nome) ORDER BY e.id)
-           FILTER (WHERE e.id IS NOT NULL),
-         '[]'
-       ) AS estacionamentos
+    `SELECT u.uid, u.email, u.nome, u.perfil, u.admin, u.criado_em AS "criadoEm",
+       COALESCE((
+         SELECT json_agg(json_build_object('id', e.id, 'nome', e.nome) ORDER BY e.id)
+         FROM estacionamentos e WHERE e."ownerUid" = u.uid
+       ), '[]') AS estacionamentos,
+       COALESCE((
+         SELECT json_agg(json_build_object('id', e.id, 'nome', e.nome) ORDER BY e.id)
+         FROM operadores_estacionamento o
+         JOIN estacionamentos e ON e.id = o.estacionamento_id
+         WHERE o.uid = u.uid
+       ), '[]') AS "operaEm"
      FROM usuarios u
-     LEFT JOIN estacionamentos e ON e."ownerUid" = u.uid
-     GROUP BY u.uid
-     ORDER BY u.admin DESC, u.perfil DESC, u.email`
+     ORDER BY u.admin DESC,
+       CASE u.perfil WHEN 'EMPRESARIO' THEN 0 WHEN 'OPERADOR' THEN 1 ELSE 2 END,
+       u.email`
   );
   res.json(resultado.rows);
 });
@@ -552,7 +567,7 @@ app.get('/usuarios', requireAdmin, async (req, res) => {
  * @swagger
  * /usuarios/{uid}/perfil:
  *   put:
- *     summary: Altera o perfil de um usuário entre CLIENTE e EMPRESARIO (admin)
+ *     summary: Torna o usuário proprietário (EMPRESARIO) ou remove o acesso (SEM_PERFIL) (admin)
  *     security:
  *       - bearerAuth: []
  *     tags:
@@ -570,7 +585,7 @@ app.get('/usuarios', requireAdmin, async (req, res) => {
  *             type: object
  *             required: [perfil]
  *             properties:
- *               perfil: { type: string, enum: [CLIENTE, EMPRESARIO] }
+ *               perfil: { type: string, enum: [SEM_PERFIL, EMPRESARIO] }
  *     responses:
  *       200:
  *         description: Perfil atualizado
@@ -581,8 +596,9 @@ app.get('/usuarios', requireAdmin, async (req, res) => {
  */
 app.put('/usuarios/:uid/perfil', requireAdmin, async (req, res) => {
   const { perfil } = req.body || {};
-  if (!PERFIS.includes(perfil)) {
-    return res.status(400).json({ mensagem: 'perfil deve ser CLIENTE ou EMPRESARIO' });
+  // O admin define proprietários; operadores são criados pelo proprietário.
+  if (!['SEM_PERFIL', 'EMPRESARIO'].includes(perfil)) {
+    return res.status(400).json({ mensagem: 'perfil deve ser SEM_PERFIL ou EMPRESARIO' });
   }
 
   const cliente = await pool.connect();
@@ -596,7 +612,7 @@ app.put('/usuarios/:uid/perfil', requireAdmin, async (req, res) => {
       await cliente.query('ROLLBACK');
       return res.status(404).json({ mensagem: 'Usuário não encontrado' });
     }
-    if (perfil === 'CLIENTE') {
+    if (perfil !== 'EMPRESARIO') {
       const estacionamentos = await cliente.query(
         'SELECT nome FROM estacionamentos WHERE "ownerUid" = $1 ORDER BY id',
         [req.params.uid]
@@ -610,6 +626,11 @@ app.put('/usuarios/:uid/perfil', requireAdmin, async (req, res) => {
         });
       }
     }
+    // Quem deixa de ser operador perde os vínculos com os estacionamentos.
+    await cliente.query(
+      'DELETE FROM operadores_estacionamento WHERE uid = $1',
+      [req.params.uid]
+    );
     const resultado = await cliente.query(
       `UPDATE usuarios SET perfil = $1 WHERE uid = $2
        RETURNING uid, email, perfil, admin`,
@@ -647,11 +668,221 @@ app.put('/usuarios/:uid/perfil', requireAdmin, async (req, res) => {
  *       503:
  *         description: Serviço de vagas temporariamente indisponível
  */
-app.get('/estacionamentos/:id/disponibilidade', async (req, res) => {
-  const id = Number(req.params.id);
-  if (!Number.isSafeInteger(id) || id < 1) {
-    return res.status(400).json({ mensagem: 'ID inválido' });
+/**
+ * @swagger
+ * /estacionamentos/{id}/operadores:
+ *   get:
+ *     summary: Lista os operadores do estacionamento (proprietário ou admin)
+ *     security:
+ *       - bearerAuth: []
+ *     tags:
+ *       - Operadores
+ *     parameters:
+ *       - in: path
+ *         name: id
+ *         required: true
+ *         schema: { type: integer }
+ *     responses:
+ *       200:
+ *         description: Lista de operadores
+ */
+app.get('/estacionamentos/:id/operadores', exigirGestao, async (req, res) => {
+  const resultado = await pool.query(
+    `SELECT u.uid, u.email, u.nome, o.criado_em AS "vinculadoEm"
+     FROM operadores_estacionamento o
+     JOIN usuarios u ON u.uid = o.uid
+     WHERE o.estacionamento_id = $1
+     ORDER BY u.nome, u.email`,
+    [req.estacionamentoId]
+  );
+  res.json(resultado.rows);
+});
+
+/**
+ * @swagger
+ * /estacionamentos/{id}/operadores:
+ *   post:
+ *     summary: Vincula um operador ao estacionamento (proprietário ou admin)
+ *     description: >
+ *       O frontend cria a conta do operador no Firebase e envia o ID token
+ *       dessa conta. A API valida o token, então só é possível vincular uma
+ *       conta cujo login o proprietário conhece.
+ *     security:
+ *       - bearerAuth: []
+ *     tags:
+ *       - Operadores
+ *     parameters:
+ *       - in: path
+ *         name: id
+ *         required: true
+ *         schema: { type: integer }
+ *     requestBody:
+ *       required: true
+ *       content:
+ *         application/json:
+ *           schema:
+ *             type: object
+ *             required: [token, nome]
+ *             properties:
+ *               token: { type: string, description: ID token da conta do operador }
+ *               nome: { type: string, example: João da Silva }
+ *     responses:
+ *       201:
+ *         description: Operador vinculado
+ *       400:
+ *         description: Token ou nome inválido
+ *       409:
+ *         description: A conta é de um proprietário ou administrador
+ */
+app.post('/estacionamentos/:id/operadores', exigirGestao, async (req, res) => {
+  const nome = typeof req.body?.nome === 'string' ? req.body.nome.trim() : '';
+  if (!nome || nome.length > 80) {
+    return res.status(400).json({ mensagem: 'Informe o nome do operador (até 80 caracteres)' });
   }
+  const conta = await verificarToken(req.body?.token);
+  if (!conta?.uid) {
+    return res.status(400).json({ mensagem: 'Token da conta do operador inválido ou expirado' });
+  }
+  if (conta.admin) {
+    return res.status(409).json({ mensagem: 'Esta conta é de um administrador' });
+  }
+
+  const cliente = await pool.connect();
+  try {
+    await cliente.query('BEGIN');
+    await cliente.query(
+      `INSERT INTO usuarios (uid, email, perfil) VALUES ($1, $2, 'SEM_PERFIL')
+       ON CONFLICT (uid) DO NOTHING`,
+      [conta.uid, conta.email || null]
+    );
+    const usuario = await cliente.query(
+      'SELECT perfil FROM usuarios WHERE uid = $1 FOR UPDATE',
+      [conta.uid]
+    );
+    if (usuario.rows[0].perfil === 'EMPRESARIO') {
+      await cliente.query('ROLLBACK');
+      return res.status(409).json({ mensagem: 'Esta conta é de um proprietário e não pode ser operador' });
+    }
+    await cliente.query(
+      `UPDATE usuarios SET perfil = 'OPERADOR', nome = $2, email = COALESCE($3, email)
+       WHERE uid = $1`,
+      [conta.uid, nome, conta.email || null]
+    );
+    await cliente.query(
+      `INSERT INTO operadores_estacionamento (estacionamento_id, uid)
+       VALUES ($1, $2) ON CONFLICT DO NOTHING`,
+      [req.estacionamentoId, conta.uid]
+    );
+    await cliente.query('COMMIT');
+    res.status(201).json({ uid: conta.uid, email: conta.email || null, nome });
+  } catch (erro) {
+    await cliente.query('ROLLBACK');
+    throw erro;
+  } finally {
+    cliente.release();
+  }
+});
+
+/**
+ * @swagger
+ * /estacionamentos/{id}/operadores/{uid}:
+ *   delete:
+ *     summary: Remove o operador do estacionamento (proprietário ou admin)
+ *     security:
+ *       - bearerAuth: []
+ *     tags:
+ *       - Operadores
+ *     parameters:
+ *       - in: path
+ *         name: id
+ *         required: true
+ *         schema: { type: integer }
+ *       - in: path
+ *         name: uid
+ *         required: true
+ *         schema: { type: string }
+ *     responses:
+ *       204:
+ *         description: Operador removido
+ *       404:
+ *         description: O operador não está vinculado a este estacionamento
+ */
+app.delete('/estacionamentos/:id/operadores/:uid', exigirGestao, async (req, res) => {
+  const cliente = await pool.connect();
+  try {
+    await cliente.query('BEGIN');
+    const removido = await cliente.query(
+      'DELETE FROM operadores_estacionamento WHERE estacionamento_id = $1 AND uid = $2',
+      [req.estacionamentoId, req.params.uid]
+    );
+    if (removido.rowCount === 0) {
+      await cliente.query('ROLLBACK');
+      return res.status(404).json({ mensagem: 'Operador não vinculado a este estacionamento' });
+    }
+    // Sem nenhum outro estacionamento, a conta volta a ficar sem acesso.
+    await cliente.query(
+      `UPDATE usuarios SET perfil = 'SEM_PERFIL'
+       WHERE uid = $1 AND perfil = 'OPERADOR' AND NOT EXISTS (
+         SELECT 1 FROM operadores_estacionamento WHERE uid = $1
+       )`,
+      [req.params.uid]
+    );
+    await cliente.query('COMMIT');
+    res.status(204).send();
+  } catch (erro) {
+    await cliente.query('ROLLBACK');
+    throw erro;
+  } finally {
+    cliente.release();
+  }
+});
+
+/**
+ * @swagger
+ * /estacionamentos/{id}/indicadores:
+ *   get:
+ *     summary: Indicadores do estacionamento (proprietário ou admin)
+ *     description: Ocupação atual, movimento do dia e tempo médio de permanência.
+ *     security:
+ *       - bearerAuth: []
+ *     tags:
+ *       - Estacionamentos
+ *     parameters:
+ *       - in: path
+ *         name: id
+ *         required: true
+ *         schema: { type: integer }
+ *     responses:
+ *       200:
+ *         description: Indicadores calculados
+ */
+app.get('/estacionamentos/:id/indicadores', exigirGestao, async (req, res) => {
+  const id = req.estacionamentoId;
+  const resultado = await pool.query(
+    `SELECT
+       (SELECT COUNT(*)::int FROM vagas WHERE "estacionamentoId" = $1) AS "totalVagas",
+       (SELECT COUNT(*)::int FROM vagas
+         WHERE "estacionamentoId" = $1 AND status <> 'LIVRE') AS ocupadas,
+       (SELECT COUNT(*)::int FROM reservas_veiculos
+         WHERE estacionamento_id = $1 AND approved_at >= date_trunc('day', NOW())) AS "entradasHoje",
+       (SELECT COUNT(*)::int FROM reservas_veiculos
+         WHERE estacionamento_id = $1 AND finished_at >= date_trunc('day', NOW())) AS "saidasHoje",
+       (SELECT ROUND(AVG(duration_seconds))::int FROM reservas_veiculos
+         WHERE estacionamento_id = $1 AND status = 'FINALIZADA'
+           AND finished_at >= NOW() - INTERVAL '30 days') AS "permanenciaMediaSegundos",
+       (SELECT COUNT(*)::int FROM operadores_estacionamento
+         WHERE estacionamento_id = $1) AS operadores`,
+    [id]
+  );
+  const indicadores = resultado.rows[0];
+  indicadores.ocupacaoPercentual = indicadores.totalVagas > 0
+    ? Math.round((indicadores.ocupadas / indicadores.totalVagas) * 100)
+    : 0;
+  res.json({ estacionamentoId: id, ...indicadores });
+});
+
+app.get('/estacionamentos/:id/disponibilidade', exigirOperacao, async (req, res) => {
+  const id = req.estacionamentoId;
   const resultado = await pool.query(
     'SELECT id, nome, endereco, cidade FROM estacionamentos WHERE id = $1',
     [id]
@@ -706,6 +937,15 @@ async function initDatabase() {
   await pool.query(
     'ALTER TABLE estacionamentos ADD COLUMN IF NOT EXISTS "ownerUid" TEXT'
   );
+  // Operadores: contas criadas pelo proprietário para operar o estacionamento.
+  await pool.query(`
+    CREATE TABLE IF NOT EXISTS operadores_estacionamento (
+      estacionamento_id INTEGER NOT NULL REFERENCES estacionamentos(id) ON DELETE CASCADE,
+      uid TEXT NOT NULL REFERENCES usuarios(uid) ON DELETE CASCADE,
+      criado_em TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+      PRIMARY KEY (estacionamento_id, uid)
+    )
+  `);
   // Andares: grade de fileiras (linhas) x colunas desenhada pelo admin.
   // As colunas de metragem são do modelo antigo (estimativa por área) e
   // ficam opcionais para não quebrar bancos já existentes.

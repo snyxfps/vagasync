@@ -20,13 +20,17 @@ O frontend permite criar uma conta e entrar com e-mail/senha. O Firebase emite u
 
 ### Perfis de acesso
 
-Há três perfis:
+O VagaSync é um sistema de gestão do pátio: o motorista não precisa de conta. Há três perfis:
 
-- **Cliente:** consulta estacionamentos e vagas e solicita uma vaga informando a placa. A solicitação fica pendente até o empresário aprovar ou recusar.
-- **Empresário:** gerencia apenas os estacionamentos pelos quais é responsável: edita os dados, cadastra e ajusta vagas, aprova ou recusa pedidos e registra entradas e saídas. Não cria nem exclui estacionamentos.
-- **Administrador geral:** cria e exclui estacionamentos, desenha o mapa de vagas, define o empresário responsável por cada estacionamento e altera o perfil dos usuários.
+- **Administrador da plataforma:** responsável pelo VagaSync como produto. Cadastra e exclui estacionamentos, desenha o mapa de vagas, define o proprietário de cada estacionamento, gerencia os perfis e tem acesso global aos dados.
+- **Proprietário (empresário):** responsável pelos próprios estacionamentos. Vê a ocupação e os indicadores (ocupação atual, entradas e saídas do dia, permanência média), consulta o histórico de movimentações, configura os dados do estabelecimento e **cria e remove os seus operadores**. Também pode operar.
+- **Operador:** responsável pela operação diária de um estacionamento. Clica numa vaga livre do mapa e informa a placa para registrar a entrada, clica numa vaga ocupada para registrar a saída e consulta a ocupação. Vê apenas os estacionamentos em que foi cadastrado.
 
-**Autenticação x autorização.** O Firebase faz a autenticação (login e emissão do JWT). O perfil de cliente ou empresário fica na tabela `usuarios` do PostgreSQL: todo usuário é registrado automaticamente no primeiro acesso como `CLIENTE`, e o administrador muda o perfil pela aba **Usuários** do painel. A mudança vale na próxima requisição, sem precisar sair e entrar de novo, e não exige a conta de serviço.
+Uma conta criada pela tela de login começa **sem perfil** e não vê nenhum estacionamento até receber um papel.
+
+**Autenticação x autorização.** O Firebase faz a autenticação (login e emissão do JWT). O perfil (`SEM_PERFIL`, `EMPRESARIO` ou `OPERADOR`) fica na tabela `usuarios` do PostgreSQL, e o vínculo do operador com o estacionamento fica em `operadores_estacionamento`. Toda rota descobre o papel do usuário naquele estacionamento (`ADMIN`, `PROPRIETARIO` ou `OPERADOR`, em `services/shared/acesso.js`) e responde 403 quando ele não tem acesso. As mudanças valem na próxima requisição e não exigem a conta de serviço.
+
+**Como o proprietário cria um operador.** No card do estacionamento, o proprietário informa o nome, o e-mail e uma senha inicial. O navegador cria a conta no Firebase com uma segunda instância do SDK, sem deslogar o proprietário, e envia o ID token da conta nova para `POST /estacionamentos/{id}/operadores`. A API valida esse token antes de vincular a conta, então só é possível vincular uma conta cujo acesso o proprietário conhece.
 
 O administrador geral continua sendo uma claim do Firebase. Para conceder ou remover esse perfil (requer a conta de serviço no `.env`):
 
@@ -41,9 +45,7 @@ Esse comando usa a conta de serviço do backend; nunca o exponha como rota públ
 
 O administrador cadastra o estacionamento informando, para cada andar, **quantas vagas cabem na vertical** (fileiras, até 26) e **na horizontal** (colunas, até 40). O sistema desenha uma grade com essas dimensões, e o administrador clica nos quadrados onde **não existe vaga** para apagá-los (é possível segurar e arrastar). Apenas os quadrados que ficam marcados viram vagas, então o número de vagas é o real, e não uma estimativa. Cada vaga recebe uma etiqueta pela posição: fileira (A, B, C…) mais coluna (1, 2, 3…), por exemplo **C2** = 3ª fileira, 2ª coluna. No mesmo formulário o administrador pode escolher o empresário responsável, ou fazer isso depois ao editar o estacionamento.
 
-Depois da criação, ajustes pontuais são feitos com **Nova vaga**, **Editar** e **Excluir** em cada vaga.
-
-O cliente solicita uma vaga livre e informa a placa. Enquanto aguarda, a vaga fica como pendente e não pode ser solicitada por outra pessoa. Quando o empresário aprova a entrada, começa a contagem do tempo; ao registrar a saída, a API grava a duração total. Cada usuário pode ter apenas uma solicitação ou permanência ativa, e o banco protege essa regra contra solicitações simultâneas. Placas não são exibidas na listagem pública de vagas.
+Na operação, o mapa mostra cada vaga como livre ou ocupada. O operador clica numa vaga livre e informa a placa: a vaga fica ocupada e a contagem começa. Ao clicar numa vaga ocupada, vê a placa, há quanto tempo o carro está ali e quem registrou a entrada, e registra a saída: a vaga é liberada e a permanência fica gravada no histórico. O banco garante que dois operadores não ocupem a mesma vaga ao mesmo tempo.
 
 ### Limite de requisições
 
@@ -142,30 +144,30 @@ Exemplo de body para criar (grade 2 × 3 com a posição A3 apagada = 5 vagas: A
 
 | Método | Rota | Descrição |
 |---|---|---|
-| GET | `/usuarios/me` | Perfil do usuário autenticado (`CLIENTE` ou `EMPRESARIO`) e se é administrador |
-| GET | `/usuarios` | Lista os usuários, com perfil e estacionamentos de cada um (admin) |
-| PUT | `/usuarios/{uid}/perfil` | Altera o perfil para `CLIENTE` ou `EMPRESARIO` (admin). Um empresário que ainda é responsável por algum estacionamento não pode voltar a ser cliente (409) |
+| GET | `/usuarios/me` | Perfil do usuário autenticado (`SEM_PERFIL`, `EMPRESARIO` ou `OPERADOR`) e se é administrador |
+| GET | `/usuarios` | Lista os usuários, com perfil, estacionamentos próprios e onde operam (admin) |
+| PUT | `/usuarios/{uid}/perfil` | Torna proprietário (`EMPRESARIO`) ou remove o acesso (`SEM_PERFIL`) (admin). Um proprietário que ainda tem estacionamento não perde o perfil (409) |
+| GET | `/estacionamentos/{id}/operadores` | Lista os operadores do estacionamento (proprietário ou admin) |
+| POST | `/estacionamentos/{id}/operadores` | Vincula um operador pelo ID token da conta criada (proprietário ou admin) |
+| DELETE | `/estacionamentos/{id}/operadores/{uid}` | Remove o operador; sem outro vínculo, a conta volta a `SEM_PERFIL` (proprietário ou admin) |
+| GET | `/estacionamentos/{id}/indicadores` | Ocupação, entradas e saídas do dia e permanência média (proprietário ou admin) |
 
 ### Vagas
 
 | Método | Rota | Descrição |
 |---|---|---|
-| GET | `/vagas` | Lista vagas (usuário autenticado) |
-| GET | `/vagas/{id}` | Consulta uma vaga (usuário autenticado) |
-| POST | `/vagas` | Cadastra uma vaga manualmente (empresário aprovado ou admin) |
-| PUT | `/vagas/{id}` | Atualiza uma vaga do estacionamento próprio (empresário aprovado ou admin) |
-| DELETE | `/vagas/{id}` | Remove vaga sem histórico de veículos (empresário aprovado ou admin) |
-| POST | `/vagas/{id}/reservas` | Solicita vaga e informa a placa (cliente, pelo app) |
-| POST | `/vagas/{id}/entrada` | Registra a entrada de um veículo no balcão: a vaga fica ocupada na hora (responsável pelo local ou admin) |
-| DELETE | `/reservas/{id}` | Cancela uma solicitação própria ainda pendente |
-| GET | `/vagas/estacionamento/{estacionamentoId}/reservas` | Lista solicitações e histórico (responsável pelo local ou admin) |
-| POST | `/reservas/{id}/aprovar` | Aprova entrada e inicia a contagem (responsável pelo local ou admin) |
-| POST | `/reservas/{id}/rejeitar` | Recusa uma solicitação pendente (responsável pelo local ou admin) |
-| POST | `/reservas/{id}/saida` | Registra saída e duração da permanência (responsável pelo local ou admin) |
-| GET | `/vagas/estacionamento/{estacionamentoId}` | Lista vagas por estacionamento e indica `reservadaPorMim` |
-| PUT | `/vagas/{id}/status` | Atualiza manualmente o status (empresário aprovado ou admin; sem sessão ativa) |
-| GET | `/vagas/estacionamento/{estacionamentoId}/resumo` | Resumo de disponibilidade |
-| GET | `/vagas/estacionamento/{estacionamentoId}/resumo-setores` | Resumo agrupado por setor |
+| GET | `/vagas` | Lista todas as vagas (admin) |
+| GET | `/vagas/{id}` | Consulta uma vaga (quem opera o estacionamento) |
+| GET | `/vagas/estacionamento/{estacionamentoId}` | Mapa: vagas com posição, status e o veículo de cada vaga ocupada (quem opera) |
+| POST | `/vagas/{id}/entrada` | Registra a entrada de um veículo com a placa; a vaga fica ocupada (operador, proprietário ou admin) |
+| POST | `/reservas/{id}/saida` | Registra a saída e grava a permanência (operador, proprietário ou admin) |
+| GET | `/vagas/estacionamento/{estacionamentoId}/reservas` | Histórico de movimentações (proprietário ou admin) |
+| GET | `/vagas/estacionamento/{estacionamentoId}/resumo` | Resumo de disponibilidade (quem opera) |
+| GET | `/vagas/estacionamento/{estacionamentoId}/resumo-setores` | Resumo agrupado por setor (quem opera) |
+| POST | `/vagas` | Cadastra uma vaga manualmente (proprietário ou admin) |
+| PUT | `/vagas/{id}` | Atualiza uma vaga sem veículo (proprietário ou admin) |
+| PUT | `/vagas/{id}/status` | Libera ou ocupa manualmente uma vaga sem veículo registrado (proprietário ou admin) |
+| DELETE | `/vagas/{id}` | Remove vaga sem histórico de veículos (proprietário ou admin) |
 
 Exemplo de body para criar ou atualizar:
 
@@ -178,7 +180,7 @@ Exemplo de body para criar ou atualizar:
 }
 ```
 
-Os status das vagas são `LIVRE`, `PENDENTE` e `OCUPADA`. As reservas usam `PENDENTE`, `APROVADA`, `REJEITADA`, `CANCELADA` e `FINALIZADA`. A contagem começa em `approved_at` e termina em `finished_at`; a duração em segundos fica no histórico. A identidade e a autorização vêm do token Firebase validado, nunca de um UID enviado no body. A rota de disponibilidade encaminha o JWT do cliente ao serviço de vagas.
+As vagas ficam `LIVRE` ou `OCUPADA`. Cada movimentação é um registro em `reservas_veiculos`: fica `APROVADA` enquanto o veículo está no pátio e `FINALIZADA` depois da saída. A contagem começa em `approved_at` e termina em `finished_at`, e a duração em segundos fica no histórico. A identidade e a autorização vêm do token Firebase validado, nunca de um UID enviado no body. A rota de disponibilidade encaminha o JWT do usuário ao serviço de vagas.
 
 ## Arquitetura e persistência
 

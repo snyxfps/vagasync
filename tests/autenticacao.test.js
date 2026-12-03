@@ -43,8 +43,8 @@ describe('Autenticação JWT', () => {
     ['estacionamentosApp', 'post', '/estacionamentos'],
     ['estacionamentosApp', 'delete', '/estacionamentos/1'],
     ['vagasApp', 'get', '/vagas'],
-    ['vagasApp', 'post', '/vagas/1/reservas'],
-    ['vagasApp', 'post', '/reservas/1/aprovar']
+    ['vagasApp', 'post', '/vagas/1/entrada'],
+    ['vagasApp', 'post', '/reservas/1/saida']
   ];
 
   for (const [appKey, metodo, rota] of rotasProtegidas) {
@@ -81,7 +81,7 @@ describe('Autenticação JWT', () => {
   test('token válido libera o acesso', async () => {
     const resposta = await request(ambiente.estacionamentosApp)
       .get('/estacionamentos')
-      .set('Authorization', usuarios.cliente);
+      .set('Authorization', usuarios.admin);
     assert.equal(resposta.status, 200);
   });
 });

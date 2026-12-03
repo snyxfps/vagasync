@@ -65,13 +65,14 @@ rateLimit.limitByIp = passar;
 rateLimit.limitByUser = passar;
 rateLimit.limitWrites = passar;
 
-// Usuários usados nos testes. O perfil de empresário vem do banco
-// (tabela "usuarios", preenchida em resetarBanco); só o admin vem do token.
+// Usuários usados nos testes. Os perfis vêm do banco (tabela "usuarios",
+// preenchida em resetarBanco); só o admin vem do token.
 const usuarios = {
-  cliente: 'Bearer teste:cliente-1',
-  outroCliente: 'Bearer teste:cliente-2',
-  empresario: 'Bearer teste:empresario-1', // dono do estacionamento 1
-  outroEmpresario: 'Bearer teste:empresario-2', // dono do 2
+  semPerfil: 'Bearer teste:sem-perfil-1', // conta sem acesso
+  empresario: 'Bearer teste:empresario-1', // proprietário do estacionamento 1
+  outroEmpresario: 'Bearer teste:empresario-2', // proprietário do 2
+  operador: 'Bearer teste:operador-1', // opera o estacionamento 1
+  outroOperador: 'Bearer teste:operador-2', // opera o estacionamento 2
   admin: 'Bearer teste:admin-1:admin'
 };
 
@@ -138,25 +139,32 @@ async function iniciarServicos() {
 }
 
 // Estado conhecido antes de cada teste:
-//   usuários: empresario-1 e empresario-2 (EMPRESARIO), cliente-1 (CLIENTE)
+//   usuários: empresario-1 e empresario-2 (EMPRESARIO), operador-1 (opera o 1),
+//             operador-2 (opera o 2), sem-perfil-1 (SEM_PERFIL)
 //   estacionamento 1 (empresario-1): vagas 1 A01 LIVRE, 2 A02 OCUPADA, 3 B01 LIVRE
 //   estacionamento 2 (empresario-2): vaga 4 A01 LIVRE
 async function resetarBanco(db) {
   await db.query(`
     TRUNCATE reservas_veiculos, vagas, andares_estacionamento, estacionamentos,
-      usuarios
+      operadores_estacionamento, usuarios
     RESTART IDENTITY CASCADE
   `);
   await db.query(`
-    INSERT INTO usuarios (uid, email, perfil) VALUES
-      ('empresario-1', 'empresario-1@teste.com', 'EMPRESARIO'),
-      ('empresario-2', 'empresario-2@teste.com', 'EMPRESARIO'),
-      ('cliente-1', 'cliente-1@teste.com', 'CLIENTE')
+    INSERT INTO usuarios (uid, email, nome, perfil) VALUES
+      ('empresario-1', 'empresario-1@teste.com', NULL, 'EMPRESARIO'),
+      ('empresario-2', 'empresario-2@teste.com', NULL, 'EMPRESARIO'),
+      ('operador-1', 'operador-1@teste.com', 'Ana Operadora', 'OPERADOR'),
+      ('operador-2', 'operador-2@teste.com', 'Beto Operador', 'OPERADOR'),
+      ('sem-perfil-1', 'sem-perfil-1@teste.com', NULL, 'SEM_PERFIL')
   `);
   await db.query(`
     INSERT INTO estacionamentos (nome, endereco, cidade, "ownerUid") VALUES
       ('Centro', 'Av. Borges de Medeiros, 1000', 'Porto Alegre', 'empresario-1'),
       ('Moinhos', 'Rua Padre Chagas, 500', 'Porto Alegre', 'empresario-2')
+  `);
+  await db.query(`
+    INSERT INTO operadores_estacionamento (estacionamento_id, uid) VALUES
+      (1, 'operador-1'), (2, 'operador-2')
   `);
   await db.query(`
     INSERT INTO vagas ("estacionamentoId", setor, numero, status) VALUES

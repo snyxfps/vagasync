@@ -7,9 +7,11 @@ const path = require('path');
 const {
   initializeFirebaseAuth,
   requireAuth,
+  requireAdmin,
   requireParkingManager
 } = require('../shared/auth');
 const { ensureUsersTable, createProfileLoader } = require('../shared/perfis');
+const { exigirPapel, GESTAO, OPERACAO } = require('../shared/acesso');
 const { runSeedOnce } = require('../shared/seeds');
 const {
   limitByIp,
@@ -74,55 +76,6 @@ async function requireVagaManager(req, res, next) {
   }
 }
 
-async function requireReservationManager(req, res, next) {
-  if (req.user.admin) return next();
-  if (!req.user.entrepreneur) {
-    return res.status(403).json({
-      mensagem: 'Acesso restrito a administradores e empresários aprovados'
-    });
-  }
-
-  try {
-    const reserva = await pool.query(
-      'SELECT estacionamento_id FROM reservas_veiculos WHERE id = $1',
-      [req.params.id]
-    );
-    if (reserva.rowCount === 0) {
-      return res.status(404).json({ mensagem: 'Solicitação não encontrada' });
-    }
-    if (!await usuarioAdministraEstacionamento(
-      req.user.uid,
-      reserva.rows[0].estacionamento_id
-    )) {
-      return res.status(403).json({
-        mensagem: 'Você não administra este estacionamento'
-      });
-    }
-    next();
-  } catch (erro) {
-    next(erro);
-  }
-}
-
-async function requireParkingIdManager(req, res, next) {
-  if (req.user.admin) return next();
-  const estacionamentoId = Number(req.params.estacionamentoId);
-  if (!Number.isSafeInteger(estacionamentoId) || estacionamentoId < 1) {
-    return res.status(400).json({ mensagem: 'ID de estacionamento inválido' });
-  }
-  try {
-    if (!req.user.entrepreneur ||
-        !await usuarioAdministraEstacionamento(req.user.uid, estacionamentoId)) {
-      return res.status(403).json({
-        mensagem: 'Você não administra este estacionamento'
-      });
-    }
-    next();
-  } catch (erro) {
-    next(erro);
-  }
-}
-
 const swaggerOptions = {
   definition: {
     openapi: '3.0.0',
@@ -157,11 +110,47 @@ app.use(limitByUser);
 app.use(limitWrites);
 app.use(express.json());
 
+// --- Papel no estacionamento (ADMIN, PROPRIETARIO ou OPERADOR) --------------
+// Cada rota descobre o estacionamento pela vaga, pelo registro de entrada ou
+// pelo parâmetro da URL, e exige o papel adequado (ver shared/acesso.js).
+async function estacionamentoDaVaga(req, res) {
+  const id = Number(req.params.id);
+  if (!Number.isSafeInteger(id) || id < 1) {
+    res.status(400).json({ mensagem: 'ID inválido' });
+    return;
+  }
+  const vaga = await pool.query('SELECT "estacionamentoId" FROM vagas WHERE id = $1', [id]);
+  if (vaga.rowCount === 0) {
+    res.status(404).json({ mensagem: 'Vaga não encontrada' });
+    return;
+  }
+  return vaga.rows[0].estacionamentoId;
+}
+
+async function estacionamentoDoRegistro(req, res) {
+  const id = Number(req.params.id);
+  if (!Number.isSafeInteger(id) || id < 1) {
+    res.status(400).json({ mensagem: 'ID de registro inválido' });
+    return;
+  }
+  const registro = await pool.query(
+    'SELECT estacionamento_id FROM reservas_veiculos WHERE id = $1',
+    [id]
+  );
+  if (registro.rowCount === 0) {
+    res.status(404).json({ mensagem: 'Registro não encontrado' });
+    return;
+  }
+  return registro.rows[0].estacionamento_id;
+}
+
+const estacionamentoDaRota = req => Number(req.params.estacionamentoId);
+
 /**
  * @swagger
  * /vagas:
  *   get:
- *     summary: Lista todas as vagas
+ *     summary: Lista todas as vagas de todos os estacionamentos (admin)
  *     security:
  *       - bearerAuth: []
  *     tags: [Vagas]
@@ -169,20 +158,10 @@ app.use(express.json());
  *       200:
  *         description: Lista de vagas retornada com sucesso
  */
-app.get('/vagas', async (req, res) => {
+app.get('/vagas', requireAdmin, async (req, res) => {
   const resultado = await pool.query(
-    `SELECT vagas.id, vagas."estacionamentoId", vagas.setor,
-       vagas.numero, vagas.status,
-       COALESCE(reserva.usuario_uid = $1 AND reserva.origem = 'APP', false) AS "reservadaPorMim",
-       CASE WHEN reserva.usuario_uid = $1 AND reserva.origem = 'APP' THEN reserva.id END AS "reservaId"
-     FROM vagas
-     LEFT JOIN LATERAL (
-       SELECT id, usuario_uid, origem FROM reservas_veiculos r
-       WHERE r.vaga_id = vagas.id AND r.status IN ('PENDENTE', 'APROVADA')
-       LIMIT 1
-     ) reserva ON true
-     ORDER BY vagas.id`,
-    [req.user.uid]
+    `SELECT id, "estacionamentoId", setor, numero, status, linha, coluna
+     FROM vagas ORDER BY id`
   );
   res.json(resultado.rows);
 });
@@ -191,7 +170,7 @@ app.get('/vagas', async (req, res) => {
  * @swagger
  * /vagas/{id}:
  *   get:
- *     summary: Busca uma vaga pelo ID
+ *     summary: Busca uma vaga pelo ID (quem opera o estacionamento)
  *     security:
  *       - bearerAuth: []
  *     tags: [Vagas]
@@ -206,61 +185,15 @@ app.get('/vagas', async (req, res) => {
  *       404:
  *         description: Vaga não encontrada
  */
-app.get('/vagas/:id', async (req, res) => {
-  const id = Number(req.params.id);
-  if (!Number.isSafeInteger(id) || id < 1) {
-    return res.status(400).json({ mensagem: 'ID inválido' });
-  }
+app.get('/vagas/:id', exigirPapel(pool, estacionamentoDaVaga, OPERACAO), async (req, res) => {
   const resultado = await pool.query(
-    `SELECT vagas.id, vagas."estacionamentoId", vagas.setor,
-       vagas.numero, vagas.status,
-       COALESCE(reserva.usuario_uid = $2 AND reserva.origem = 'APP', false) AS "reservadaPorMim",
-       CASE WHEN reserva.usuario_uid = $2 AND reserva.origem = 'APP' THEN reserva.id END AS "reservaId"
-     FROM vagas
-     LEFT JOIN LATERAL (
-       SELECT id, usuario_uid, origem FROM reservas_veiculos r
-       WHERE r.vaga_id = vagas.id AND r.status IN ('PENDENTE', 'APROVADA')
-       LIMIT 1
-     ) reserva ON true
-     WHERE vagas.id = $1`,
-    [id, req.user.uid]
+    `SELECT id, "estacionamentoId", setor, numero, status, linha, coluna
+     FROM vagas WHERE id = $1`,
+    [Number(req.params.id)]
   );
-  if (resultado.rowCount === 0) {
-    return res.status(404).json({ mensagem: 'Vaga não encontrada' });
-  }
   res.json(resultado.rows[0]);
 });
 
-/**
- * @swagger
- * /vagas/{id}/reservas:
- *   post:
- *     summary: Solicita uma vaga e informa a placa do veículo
- *     security:
- *       - bearerAuth: []
- *     tags: [Vagas]
- *     parameters:
- *       - in: path
- *         name: id
- *         required: true
- *         schema: { type: integer }
- *     requestBody:
- *       required: true
- *       content:
- *         application/json:
- *           schema:
- *             type: object
- *             required: [placa]
- *             properties:
- *               placa: { type: string, example: ABC1D23 }
- *     responses:
- *       201:
- *         description: Solicitação enviada ao empresário
- *       404:
- *         description: Vaga não encontrada
- *       409:
- *         description: Vaga indisponível ou cliente possui outra solicitação ativa
- */
 // Normaliza e valida placas no padrão antigo (ABC1234) e Mercosul (ABC1D23).
 function normalizarPlaca(valor) {
   const placa = typeof valor === 'string'
@@ -269,76 +202,18 @@ function normalizarPlaca(valor) {
   return /^[A-Z]{3}[0-9][A-Z0-9][0-9]{2}$/.test(placa) ? placa : null;
 }
 
-app.post('/vagas/:id/reservas', async (req, res) => {
-  const id = Number(req.params.id);
-  if (!Number.isSafeInteger(id) || id < 1) {
-    return res.status(400).json({ mensagem: 'ID inválido' });
-  }
-  const placa = normalizarPlaca(req.body?.placa);
-  if (!placa) {
-    return res.status(400).json({ mensagem: 'Informe uma placa válida (ex.: ABC1D23)' });
-  }
-
-  const cliente = await pool.connect();
-  let transacaoAberta = false;
-  try {
-    await cliente.query('BEGIN');
-    transacaoAberta = true;
-    const vaga = await cliente.query(
-      'SELECT id, status FROM vagas WHERE id = $1 FOR UPDATE',
-      [id]
-    );
-    if (vaga.rowCount === 0) {
-      await cliente.query('ROLLBACK');
-      transacaoAberta = false;
-      return res.status(404).json({ mensagem: 'Vaga não encontrada' });
-    }
-    if (vaga.rows[0].status !== 'LIVRE') {
-      await cliente.query('ROLLBACK');
-      transacaoAberta = false;
-      return res.status(409).json({ mensagem: 'Vaga não está livre' });
-    }
-
-    const resultado = await cliente.query(
-      `INSERT INTO reservas_veiculos
-        (estacionamento_id, vaga_id, numero_vaga, setor, usuario_uid, placa, status)
-       SELECT "estacionamentoId", id, numero, setor, $1, $2, 'PENDENTE'
-       FROM vagas WHERE id = $3
-       RETURNING id, estacionamento_id, vaga_id, numero_vaga, setor, placa,
-         status, requested_at`,
-      [req.user.uid, placa, id]
-    );
-    await cliente.query(
-      `UPDATE vagas SET status = 'PENDENTE' WHERE id = $1`,
-      [id]
-    );
-    await cliente.query('COMMIT');
-    transacaoAberta = false;
-    res.status(201).json(resultado.rows[0]);
-  } catch (erro) {
-    if (transacaoAberta) await cliente.query('ROLLBACK');
-    if (erro.code === '23505') {
-      return res.status(409).json({
-        mensagem: 'Você já possui uma reserva ativa'
-      });
-    }
-    throw erro;
-  } finally {
-    cliente.release();
-  }
-});
-
 /**
  * @swagger
  * /vagas/{id}/entrada:
  *   post:
- *     summary: Registra a entrada de um veículo no balcão (empresário ou admin)
+ *     summary: Registra a entrada de um veículo na vaga (operador, proprietário ou admin)
  *     description: >
- *       Para clientes que chegam sem usar o app. A vaga fica ocupada na hora e
- *       a contagem de tempo começa; a saída é registrada em /reservas/{id}/saida.
+ *       O operador informa a placa do veículo que chegou. A vaga fica ocupada
+ *       na hora e a contagem de tempo começa; a saída é registrada em
+ *       /reservas/{id}/saida.
  *     security:
  *       - bearerAuth: []
- *     tags: [Vagas]
+ *     tags: [Operação]
  *     parameters:
  *       - in: path
  *         name: id
@@ -359,11 +234,8 @@ app.post('/vagas/:id/reservas', async (req, res) => {
  *       409:
  *         description: Vaga não está livre
  */
-app.post('/vagas/:id/entrada', requireParkingManager, requireVagaManager, async (req, res) => {
+app.post('/vagas/:id/entrada', exigirPapel(pool, estacionamentoDaVaga, OPERACAO), async (req, res) => {
   const id = Number(req.params.id);
-  if (!Number.isSafeInteger(id) || id < 1) {
-    return res.status(400).json({ mensagem: 'ID inválido' });
-  }
   const placa = normalizarPlaca(req.body?.placa);
   if (!placa) {
     return res.status(400).json({ mensagem: 'Informe uma placa válida (ex.: ABC1D23)' });
@@ -391,7 +263,7 @@ app.post('/vagas/:id/entrada', requireParkingManager, requireVagaManager, async 
        SELECT "estacionamentoId", id, numero, setor, $1, $2,
          'APROVADA', NOW(), $1, 'BALCAO'
        FROM vagas WHERE id = $3
-       RETURNING id, vaga_id, numero_vaga, setor, placa, status, approved_at, origem`,
+       RETURNING id, vaga_id, numero_vaga, setor, placa, status, approved_at`,
       [req.user.uid, placa, id]
     );
     await cliente.query(`UPDATE vagas SET status = 'OCUPADA' WHERE id = $1`, [id]);
@@ -410,168 +282,64 @@ app.post('/vagas/:id/entrada', requireParkingManager, requireVagaManager, async 
 
 /**
  * @swagger
- * /reservas/{id}:
- *   delete:
- *     summary: Cancela uma solicitação que ainda aguarda aprovação
+ * /vagas/estacionamento/{estacionamentoId}/reservas:
+ *   get:
+ *     summary: Histórico de movimentações do estacionamento (proprietário ou admin)
  *     security:
  *       - bearerAuth: []
- *     tags: [Vagas]
+ *     tags: [Operação]
+ *     parameters:
+ *       - in: path
+ *         name: estacionamentoId
+ *         required: true
+ *         schema: { type: integer }
+ *     responses:
+ *       200:
+ *         description: Últimas 50 movimentações, veículos no pátio primeiro
+ */
+app.get(
+  '/vagas/estacionamento/:estacionamentoId/reservas',
+  exigirPapel(pool, estacionamentoDaRota, GESTAO),
+  async (req, res) => {
+    const resultado = await pool.query(
+      `SELECT r.id, r.vaga_id AS "vagaId", r.numero_vaga AS "numero",
+         r.setor, r.placa, r.status, r.origem,
+         r.approved_at AS "entradaEm", r.finished_at AS "saidaEm",
+         r.duration_seconds AS "duracaoSegundos",
+         COALESCE(u.nome, u.email) AS "registradoPor"
+       FROM reservas_veiculos r
+       LEFT JOIN usuarios u ON u.uid = r.usuario_uid
+       WHERE r.estacionamento_id = $1 AND r.status IN ('APROVADA', 'FINALIZADA')
+       ORDER BY CASE r.status WHEN 'APROVADA' THEN 0 ELSE 1 END,
+         COALESCE(r.finished_at, r.approved_at) DESC
+       LIMIT 50`,
+      [req.estacionamentoId]
+    );
+    res.json(resultado.rows);
+  }
+);
+
+/**
+ * @swagger
+ * /reservas/{id}/saida:
+ *   post:
+ *     summary: Registra a saída do veículo e grava a permanência (operador, proprietário ou admin)
+ *     security:
+ *       - bearerAuth: []
+ *     tags: [Operação]
  *     parameters:
  *       - in: path
  *         name: id
  *         required: true
  *         schema: { type: integer }
  *     responses:
- *       204:
- *         description: Solicitação cancelada
- *       403:
- *         description: A reserva pertence a outro usuário
- *       404:
- *         description: Vaga não encontrada
+ *       200:
+ *         description: Saída registrada, com a duração em segundos
+ *       409:
+ *         description: O veículo já saiu
  */
-app.delete('/reservas/:id', async (req, res) => {
+app.post('/reservas/:id/saida', exigirPapel(pool, estacionamentoDoRegistro, OPERACAO), async (req, res) => {
   const id = Number(req.params.id);
-  if (!Number.isSafeInteger(id) || id < 1) {
-    return res.status(400).json({ mensagem: 'ID inválido' });
-  }
-  const cliente = await pool.connect();
-  try {
-    await cliente.query('BEGIN');
-    const resultado = await cliente.query(
-      `UPDATE reservas_veiculos SET status = 'CANCELADA'
-       WHERE id = $1 AND usuario_uid = $2 AND status = 'PENDENTE'
-       RETURNING vaga_id`,
-      [id, req.user.uid]
-    );
-    if (resultado.rowCount === 0) {
-      await cliente.query('ROLLBACK');
-      const reserva = await pool.query(
-        'SELECT status FROM reservas_veiculos WHERE id = $1 AND usuario_uid = $2',
-        [id, req.user.uid]
-      );
-      if (reserva.rowCount === 0) {
-        return res.status(404).json({ mensagem: 'Solicitação não encontrada' });
-      }
-      return res.status(409).json({
-        mensagem: 'Somente solicitações pendentes podem ser canceladas'
-      });
-    }
-    await cliente.query(
-      `UPDATE vagas SET status = 'LIVRE'
-       WHERE id = $1 AND status = 'PENDENTE'`,
-      [resultado.rows[0].vaga_id]
-    );
-    await cliente.query('COMMIT');
-    res.status(204).send();
-  } catch (erro) {
-    await cliente.query('ROLLBACK');
-    throw erro;
-  } finally {
-    cliente.release();
-  }
-});
-
-app.get(
-  '/vagas/estacionamento/:estacionamentoId/reservas',
-  requireParkingManager,
-  requireParkingIdManager,
-  async (req, res) => {
-    const estacionamentoId = Number(req.params.estacionamentoId);
-    const resultado = await pool.query(
-      `SELECT id, vaga_id AS "vagaId", numero_vaga AS "numero",
-         setor, placa, status, origem, requested_at AS "solicitadaEm",
-         approved_at AS "entradaEm", finished_at AS "saidaEm",
-         duration_seconds AS "duracaoSegundos"
-       FROM reservas_veiculos
-       WHERE estacionamento_id = $1
-       ORDER BY CASE status
-         WHEN 'PENDENTE' THEN 0
-         WHEN 'APROVADA' THEN 1
-         ELSE 2 END, requested_at DESC
-       LIMIT 50`,
-      [estacionamentoId]
-    );
-    res.json(resultado.rows);
-  }
-);
-
-app.post('/reservas/:id/aprovar', requireParkingManager, requireReservationManager, async (req, res) => {
-  const id = Number(req.params.id);
-  if (!Number.isSafeInteger(id) || id < 1) {
-    return res.status(400).json({ mensagem: 'ID de solicitação inválido' });
-  }
-  const cliente = await pool.connect();
-  try {
-    await cliente.query('BEGIN');
-    const resultado = await cliente.query(
-      `UPDATE reservas_veiculos
-       SET status = 'APROVADA', approved_at = NOW(), decision_by = $2
-       WHERE id = $1 AND status = 'PENDENTE'
-       RETURNING id, vaga_id, placa, approved_at`,
-      [id, req.user.uid]
-    );
-    if (resultado.rowCount === 0) {
-      await cliente.query('ROLLBACK');
-      return res.status(409).json({
-        mensagem: 'A solicitação não está mais pendente'
-      });
-    }
-    await cliente.query(
-      `UPDATE vagas SET status = 'OCUPADA'
-       WHERE id = $1 AND status = 'PENDENTE'`,
-      [resultado.rows[0].vaga_id]
-    );
-    await cliente.query('COMMIT');
-    res.json(resultado.rows[0]);
-  } catch (erro) {
-    await cliente.query('ROLLBACK');
-    throw erro;
-  } finally {
-    cliente.release();
-  }
-});
-
-app.post('/reservas/:id/rejeitar', requireParkingManager, requireReservationManager, async (req, res) => {
-  const id = Number(req.params.id);
-  if (!Number.isSafeInteger(id) || id < 1) {
-    return res.status(400).json({ mensagem: 'ID de solicitação inválido' });
-  }
-  const cliente = await pool.connect();
-  try {
-    await cliente.query('BEGIN');
-    const resultado = await cliente.query(
-      `UPDATE reservas_veiculos
-       SET status = 'REJEITADA', decision_by = $2
-       WHERE id = $1 AND status = 'PENDENTE'
-       RETURNING id, vaga_id`,
-      [id, req.user.uid]
-    );
-    if (resultado.rowCount === 0) {
-      await cliente.query('ROLLBACK');
-      return res.status(409).json({
-        mensagem: 'A solicitação não está mais pendente'
-      });
-    }
-    await cliente.query(
-      `UPDATE vagas SET status = 'LIVRE'
-       WHERE id = $1 AND status = 'PENDENTE'`,
-      [resultado.rows[0].vaga_id]
-    );
-    await cliente.query('COMMIT');
-    res.json({ id, status: 'REJEITADA' });
-  } catch (erro) {
-    await cliente.query('ROLLBACK');
-    throw erro;
-  } finally {
-    cliente.release();
-  }
-});
-
-app.post('/reservas/:id/saida', requireParkingManager, requireReservationManager, async (req, res) => {
-  const id = Number(req.params.id);
-  if (!Number.isSafeInteger(id) || id < 1) {
-    return res.status(400).json({ mensagem: 'ID de sessão inválido' });
-  }
   const cliente = await pool.connect();
   try {
     await cliente.query('BEGIN');
@@ -587,7 +355,7 @@ app.post('/reservas/:id/saida', requireParkingManager, requireReservationManager
     if (resultado.rowCount === 0) {
       await cliente.query('ROLLBACK');
       return res.status(409).json({
-        mensagem: 'Somente sessões aprovadas podem ser finalizadas'
+        mensagem: 'Este veículo não está mais no estacionamento'
       });
     }
     await cliente.query(
@@ -803,40 +571,32 @@ app.delete('/vagas/:id', requireParkingManager, requireVagaManager, async (req, 
  *       200:
  *         description: Vagas retornadas com sucesso
  */
-app.get('/vagas/estacionamento/:estacionamentoId', async (req, res) => {
-  const estacionamentoId = Number(req.params.estacionamentoId);
-  if (!Number.isSafeInteger(estacionamentoId) || estacionamentoId < 1) {
-    return res.status(400).json({ mensagem: 'ID de estacionamento inválido' });
+app.get(
+  '/vagas/estacionamento/:estacionamentoId',
+  exigirPapel(pool, estacionamentoDaRota, OPERACAO),
+  async (req, res) => {
+    // Mapa: cada vaga com a posição e, se ocupada, o veículo que está nela.
+    const resultado = await pool.query(
+      `SELECT vagas.id, vagas."estacionamentoId", vagas.setor,
+         vagas.numero, vagas.status, vagas.linha, vagas.coluna,
+         registro.id AS "registroId", registro.placa,
+         registro.approved_at AS "entradaEm",
+         COALESCE(u.nome, u.email) AS "registradoPor"
+       FROM vagas
+       LEFT JOIN LATERAL (
+         SELECT id, usuario_uid, placa, approved_at
+         FROM reservas_veiculos r
+         WHERE r.vaga_id = vagas.id AND r.status = 'APROVADA'
+         LIMIT 1
+       ) registro ON true
+       LEFT JOIN usuarios u ON u.uid = registro.usuario_uid
+       WHERE vagas."estacionamentoId" = $1
+       ORDER BY vagas.setor, vagas.linha NULLS LAST, vagas.coluna, vagas.numero`,
+      [req.estacionamentoId]
+    );
+    res.json(resultado.rows);
   }
-  // Quem gerencia o estacionamento vê a placa e o pedido ativo de cada vaga
-  // (para o mapa do empresário); os demais só veem livre/pendente/ocupada.
-  const gerencia = Boolean(req.user.admin) || (
-    req.user.entrepreneur &&
-    await usuarioAdministraEstacionamento(req.user.uid, estacionamentoId)
-  );
-  const resultado = await pool.query(
-    `SELECT vagas.id, vagas."estacionamentoId", vagas.setor,
-       vagas.numero, vagas.status, vagas.linha, vagas.coluna,
-       COALESCE(reserva.usuario_uid = $2 AND reserva.origem = 'APP', false) AS "reservadaPorMim",
-       CASE WHEN (reserva.usuario_uid = $2 AND reserva.origem = 'APP') OR $3 THEN reserva.id END AS "reservaId",
-       CASE WHEN $3 THEN reserva.placa END AS placa,
-       CASE WHEN $3 THEN reserva.status END AS "statusReserva",
-       CASE WHEN $3 THEN reserva.origem END AS origem,
-       CASE WHEN $3 THEN reserva.requested_at END AS "solicitadaEm",
-       CASE WHEN $3 THEN reserva.approved_at END AS "entradaEm"
-     FROM vagas
-     LEFT JOIN LATERAL (
-       SELECT id, usuario_uid, placa, status, origem, requested_at, approved_at
-       FROM reservas_veiculos r
-       WHERE r.vaga_id = vagas.id AND r.status IN ('PENDENTE', 'APROVADA')
-       LIMIT 1
-     ) reserva ON true
-     WHERE vagas."estacionamentoId" = $1
-     ORDER BY vagas.setor, vagas.linha NULLS LAST, vagas.coluna, vagas.numero`,
-    [estacionamentoId, req.user.uid, gerencia]
-  );
-  res.json(resultado.rows);
-});
+);
 
 /**
  * @swagger
@@ -922,16 +682,12 @@ app.put('/vagas/:id/status', requireParkingManager, requireVagaManager, async (r
  *       200:
  *         description: Resumo retornado com sucesso
  */
-app.get('/vagas/estacionamento/:estacionamentoId/resumo', async (req, res) => {
-  const estacionamentoId = Number(req.params.estacionamentoId);
-  if (!Number.isSafeInteger(estacionamentoId) || estacionamentoId < 1) {
-    return res.status(400).json({ mensagem: 'ID de estacionamento inválido' });
-  }
+app.get('/vagas/estacionamento/:estacionamentoId/resumo', exigirPapel(pool, estacionamentoDaRota, OPERACAO), async (req, res) => {
+  const estacionamentoId = req.estacionamentoId;
   const resultado = await pool.query(
     `SELECT COUNT(*)::integer AS total,
        COUNT(*) FILTER (WHERE status = 'LIVRE')::integer AS livres,
-       COUNT(*) FILTER (WHERE status = 'OCUPADA')::integer AS ocupadas,
-       COUNT(*) FILTER (WHERE status = 'PENDENTE')::integer AS pendentes
+       COUNT(*) FILTER (WHERE status <> 'LIVRE')::integer AS ocupadas
      FROM vagas WHERE "estacionamentoId" = $1`,
     [estacionamentoId]
   );
@@ -955,16 +711,12 @@ app.get('/vagas/estacionamento/:estacionamentoId/resumo', async (req, res) => {
  *       200:
  *         description: Resumo por setores retornado com sucesso
  */
-app.get('/vagas/estacionamento/:estacionamentoId/resumo-setores', async (req, res) => {
-  const estacionamentoId = Number(req.params.estacionamentoId);
-  if (!Number.isSafeInteger(estacionamentoId) || estacionamentoId < 1) {
-    return res.status(400).json({ mensagem: 'ID de estacionamento inválido' });
-  }
+app.get('/vagas/estacionamento/:estacionamentoId/resumo-setores', exigirPapel(pool, estacionamentoDaRota, OPERACAO), async (req, res) => {
+  const estacionamentoId = req.estacionamentoId;
   const resultado = await pool.query(
     `SELECT setor, COUNT(*)::integer AS total,
        COUNT(*) FILTER (WHERE status = 'LIVRE')::integer AS livres,
-       COUNT(*) FILTER (WHERE status = 'OCUPADA')::integer AS ocupadas,
-       COUNT(*) FILTER (WHERE status = 'PENDENTE')::integer AS pendentes
+       COUNT(*) FILTER (WHERE status <> 'LIVRE')::integer AS ocupadas
      FROM vagas WHERE "estacionamentoId" = $1
      GROUP BY setor ORDER BY setor`,
     [estacionamentoId]

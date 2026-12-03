@@ -79,6 +79,17 @@ async function requireAuth(req, res, next) {
   }
 }
 
+// Valida um ID token recebido no corpo da requisição (ex.: a conta de um
+// operador recém-criada no navegador). Retorna os dados do token ou null.
+async function verificarToken(token) {
+  if (typeof token !== 'string' || !token) return null;
+  try {
+    return await firebaseAuth.verifyIdToken(token, checkRevoked);
+  } catch {
+    return null;
+  }
+}
+
 function requireAdmin(req, res, next) {
   if (!req.user?.admin) {
     return res.status(403).json({
@@ -121,5 +132,6 @@ module.exports = {
   requireAuth,
   requireAdmin,
   requireParkingManager,
-  setAdminClaim
+  setAdminClaim,
+  verificarToken
 };
