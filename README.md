@@ -196,3 +196,73 @@ As vagas ficam `LIVRE` ou `OCUPADA`. Cada movimentação é um registro em `rese
 O Compose usa uma senha padrão apenas para desenvolvimento local. Troque `POSTGRES_PASSWORD` por uma senha forte antes de qualquer ambiente compartilhado ou público.
 
 Para publicar os serviços em uma plataforma como Render, configure em cada serviço `DATABASE_URL` apontando para um PostgreSQL acessível externamente, `FIREBASE_PROJECT_ID` e `FIREBASE_SERVICE_ACCOUNT` como segredo. No frontend, configure `VAGASYNC_API_URL` e `VAGASYNC_VAGAS_API_URL` em `frontend/firebase-config.js` com as URLs públicas dos respectivos serviços e publique a pasta `frontend`. Cada serviço pode ser construído pelo Dockerfile em `services/<serviço>/Dockerfile`, usando a raiz do repositório como contexto de build.
+
+
+## Organização do backend
+
+Cada serviço segue o fluxo `routes → controllers → services → repositories → PostgreSQL`.
+
+```text
+services/
+├── estacionamentos-service/
+│   ├── index.js                  # Inicialização e porta HTTP
+│   ├── app.js                    # Express, autenticação, rotas e erros
+│   ├── routes/                   # URLs e permissões de cada operação
+│   ├── controllers/              # Adaptação entre HTTP e operações
+│   ├── services/                 # Regras de estacionamentos, andares e usuários
+│   ├── repositories/             # Consultas SQL parametrizadas
+│   ├── middlewares/              # Verificação de acesso ao estacionamento
+│   ├── clients/vagas.client.js   # Chamada HTTP ao serviço de vagas
+│   ├── database/
+│   │   ├── pool.js               # Conexões pg via DATABASE_URL
+│   │   ├── schema.js             # Execução de migrações e dados de exemplo
+│   │   └── migrations/           # Alterações versionadas do banco
+│   └── docs/                     # Swagger e descrição dos endpoints
+├── vagas-service/                # Mesmas camadas para vagas e movimentações
+└── shared/                       # Autenticação, perfis, limites e utilitários
+```
+
+### Onde o banco é chamado
+
+`database/pool.js` cria uma instância de `Pool` da biblioteca `pg`, usando
+`process.env.DATABASE_URL`. Os repositories enviam SQL ao PostgreSQL com
+`conexao.query(sql, parametros)`. Os services aplicam as regras e coordenam
+transações: a mesma conexão `cliente` é passada a todos os repositories entre
+`BEGIN` e `COMMIT` ou `ROLLBACK`, e liberada no `finally`.
+
+Os controllers usam `shared/controller.js` para extrair os dados da requisição
+e converter o resultado `{ status, data }` em resposta HTTP. Os services não
+recebem objetos Express; o status permanece no resultado da operação para
+preservar o contrato existente das APIs.
+
+O frontend chama as APIs por `fetch` em `frontend/script.js`. A consulta de
+disponibilidade entre serviços fica em `clients/vagas.client.js`, que encaminha
+o token do usuário. Ambos os serviços continuam compartilhando o banco: esta
+reorganização separa responsabilidades no código, sem isolar os dados.
+
+### Migrações
+
+Cada serviço registra suas migrações em `schema_migrations` com serviço, versão
+e data de aplicação. A migração `001-initial` preserva os comandos idempotentes
+anteriores para funcionar também em bancos já existentes. Alterações e registro
+da versão são confirmados na mesma transação; um lock no PostgreSQL impede
+aplicações concorrentes sobre as tabelas compartilhadas.
+
+Para evoluir o banco, crie uma nova migração e acrescente-a à lista em
+`database/schema.js`; não edite uma migração já aplicada. Os dados opcionais de
+exemplo continuam separados, controlados por `DADOS_EXEMPLO` e `dados_iniciais`.
+O serviço de vagas deve inicializar antes do de estacionamentos, como definido
+no Compose. Não é necessário apagar o volume para adotar a estrutura nova.
+
+### Roteiro para apresentação
+
+1. Abra `docker-compose.yml`: mostre o PostgreSQL, `DATABASE_URL` e o volume.
+2. Abra `database/pool.js`: explique que `pg` conecta o Node ao PostgreSQL.
+3. Abra a rota `POST /estacionamentos` e seu controller.
+4. Abra `services/estacionamentos.service.js`, função `criar`: mostre validação
+   e transação para cadastrar estacionamento, andares e vagas juntos.
+5. Abra `repositories/estacionamentos.repository.js`: mostre o `INSERT` e seus
+   parâmetros, sem expor credenciais.
+6. Mostre `database/migrations/001-initial.js`: ali está a definição das tabelas.
+7. Cadastre pela interface e consulte o registro no banco para demonstrar a
+   persistência. O Firebase autentica; o PostgreSQL armazena os dados de negócio.

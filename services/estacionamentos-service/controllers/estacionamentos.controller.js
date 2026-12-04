@@ -1,0 +1,21 @@
+const usuarios = require('../services/usuarios.service');
+const andares = require('../services/andares.service');
+const service = require('../services/estacionamentos.service');
+const { adaptar } = require('../../shared/controller');
+
+exports.listar = adaptar(service.listar);
+exports.buscar = adaptar(service.buscar);
+exports.listarAndares = adaptar(andares.listarAndares);
+exports.editarAndares = adaptar(andares.editarAndares);
+exports.criar = adaptar(service.criar);
+exports.atualizar = adaptar(service.atualizar);
+exports.excluir = adaptar(service.excluir);
+exports.definirResponsavel = adaptar(service.definirResponsavel);
+exports.meuPerfil = adaptar(usuarios.meuPerfil);
+exports.listarUsuarios = adaptar(usuarios.listarUsuarios);
+exports.alterarPerfil = adaptar(usuarios.alterarPerfil);
+exports.listarOperadores = adaptar(usuarios.listarOperadores);
+exports.criarOperador = adaptar(usuarios.criarOperador);
+exports.removerOperador = adaptar(usuarios.removerOperador);
+exports.indicadores = adaptar(service.indicadores);
+exports.disponibilidade = adaptar(service.disponibilidade);
