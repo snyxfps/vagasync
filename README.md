@@ -10,11 +10,9 @@ Plataforma para gerenciamento de estacionamentos e consulta da disponibilidade d
 
 ## Configuração do Firebase
 
-1. No Firebase Console, crie/seleciona um projeto e habilite **Authentication > Sign-in method > Email/Password**.
-2. Em **Configurações do projeto > Geral**, copie a configuração do app Web para `frontend/firebase-config.js`.
-3. Em **Contas de serviço**, gere uma chave privada para o Firebase Admin SDK.
-4. Copie `.env.example` para `.env`, informe o ID do projeto em `FIREBASE_PROJECT_ID` e coloque o JSON completo da conta de serviço na variável `FIREBASE_SERVICE_ACCOUNT`.
-5. Não publique nem versione `.env` ou a chave privada. O arquivo está excluído do Git e do contexto de build do Docker.
+O Compose usa por padrão o mesmo projeto Firebase público de `frontend/firebase-config.js` (`vagasync-7ecaa`). Para usar outro projeto, habilite o login por e-mail e senha no Firebase Console, atualize a configuração do app Web em `frontend/firebase-config.js` e defina `FIREBASE_PROJECT_ID` com o mesmo ID.
+
+Configure `FIREBASE_SERVICE_ACCOUNT` apenas se precisar gerenciar claims de administrador ou verificar a revogação de tokens. Forneça o JSON da conta de serviço pelo ambiente ou em um `.env` local e mantenha a chave privada fora do Git e do contexto de build.
 
 O frontend permite criar uma conta e entrar com e-mail/senha. O Firebase emite um ID token JWT; os dois serviços validam assinatura, expiração e projeto desse token antes de atender rotas de negócio. A documentação Swagger e `/health` permanecem públicas.
 
@@ -60,17 +58,13 @@ Os contadores são mantidos em memória em cada serviço e reiniciam quando o pr
 
 ## Executar localmente
 
-Após configurar o Firebase:
-
-```powershell
-Copy-Item .env.example .env
-```
-
-Edite `.env` e `frontend/firebase-config.js` e então inicie a aplicação:
+Na raiz do projeto, inicie a aplicação sem criar um `.env`:
 
 ```bash
-docker compose up --build
+docker compose up -d --build
 ```
+
+O Compose já define os valores locais. Para sobrescrevê-los, use variáveis do ambiente ou um `.env` opcional baseado em `.env.example`.
 
 Endereços locais:
 

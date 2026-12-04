@@ -25,7 +25,7 @@ services:
       PORT: 3001
       DATABASE_URL: postgres://vagasync:${POSTGRES_PASSWORD:-vagasync_dev}@db:5432/vagasync
       VAGAS_SERVICE_URL: http://vagas:3002
-      FIREBASE_PROJECT_ID: ${FIREBASE_PROJECT_ID:-}
+      FIREBASE_PROJECT_ID: ${FIREBASE_PROJECT_ID:-vagasync-7ecaa}
       FIREBASE_SERVICE_ACCOUNT: ${FIREBASE_SERVICE_ACCOUNT:-}
       DADOS_EXEMPLO: ${DADOS_EXEMPLO:-false}
     depends_on:
@@ -48,7 +48,7 @@ services:
     environment:
       PORT: 3002
       DATABASE_URL: postgres://vagasync:${POSTGRES_PASSWORD:-vagasync_dev}@db:5432/vagasync
-      FIREBASE_PROJECT_ID: ${FIREBASE_PROJECT_ID:-}
+      FIREBASE_PROJECT_ID: ${FIREBASE_PROJECT_ID:-vagasync-7ecaa}
       FIREBASE_SERVICE_ACCOUNT: ${FIREBASE_SERVICE_ACCOUNT:-}
       DADOS_EXEMPLO: ${DADOS_EXEMPLO:-false}
     depends_on:
